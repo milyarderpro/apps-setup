@@ -1,0 +1,48 @@
+name: Publish Ubuntu Setup
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/release.yml']
+permissions:
+  contents: write
+concurrency: publish-apps-setup
+jobs:
+  release:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    env:
+      VERSION: v5.1.0
+    steps:
+      - name: Fetch scripts from this exact revision
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          for file in ubuntu-setup.sh install.sh; do
+            gh api -H 'Accept: application/vnd.github.raw+json' "repos/$GITHUB_REPOSITORY/contents/$file?ref=$GITHUB_SHA" > "$file"
+            bash -n "$file"
+          done
+          sha256sum ubuntu-setup.sh > ubuntu-setup.sh.sha256
+      - name: Test inventory and check the release digest
+        run: |
+          set -euo pipefail
+          bash ubuntu-setup.sh --help
+          bash ubuntu-setup.sh --check | tee inventory.txt
+          grep -F 'Claude Code CLI' inventory.txt
+          grep -F 'OpenCode CLI' inventory.txt
+          sha256sum --check ubuntu-setup.sh.sha256
+      - name: Publish release and checksum
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh release create "$VERSION" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --latest \
+            --title "Ubuntu Setup $VERSION" \
+            --notes "Interactive Ubuntu 24.04 amd64 setup for local machines and SSH targets. Review the README and installer before use." \
+            ubuntu-setup.sh ubuntu-setup.sh.sha256
+      - name: Verify public launcher and remote argument forwarding
+        run: |
+          set -euo pipefail
+          bash install.sh --remote user@host --help
