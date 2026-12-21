@@ -10,6 +10,9 @@ home="/home/$account"
 trap 'sudo journalctl -b "_UID=$uid" --no-pager -n 50 || true; sudo systemctl status "user@$uid.service" --no-pager || true' ERR
 trap 'sudo loginctl disable-linger "$account"; sudo systemctl stop "user@$uid.service"' EXIT
 sudo install -m644 ubuntu-setup.sh "$home/setup.sh"
+# Skip the Ubuntu GPG SSH socket startup helper on this disposable CI account only.
+sudo -Hu "$account" mkdir -p "$home/.config/systemd/user"
+sudo -Hu "$account" ln -s /dev/null "$home/.config/systemd/user/gpg-agent-ssh.socket"
 sudo loginctl enable-linger "$account"
 sudo systemctl start "user@$uid.service"
 as_user() {
