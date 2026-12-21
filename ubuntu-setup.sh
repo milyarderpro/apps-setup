@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# Ubuntu Setup 5.2.1 • Ubuntu 24.04 amd64 • Bash 5+
+# Ubuntu Setup 5.3.0 • Ubuntu 24.04 amd64 • Bash 5+
 # Run as the account being configured. No sudo in front of this script.
 set -o pipefail
 usage() {
 cat <<'USAGE'
-Ubuntu Setup 5.2.1
+Ubuntu Setup 5.3.0
   bash ubuntu-setup.sh [--remote user@host] [--check] [options]
   --check             Print the inventory without Gum, sudo or installation
   --no-docker         Exclude Docker
@@ -95,6 +95,7 @@ catalog() {
   category 'Web Browsers'
   add_custom chrome 'Google Chrome' check_chrome install_chrome 'curl ca-certificates'
   add_custom one '1Browser' check_one install_one 'curl ca-certificates'
+  add_custom roxy 'RoxyBrowser' check_roxy install_roxy 'curl ca-certificates'
 
   category 'Desktop Utilities'
   add_app 'Flameshot' flameshot
@@ -179,6 +180,8 @@ install_claude() {
     [[ -f $exe && -x $exe ]] &&
     timeout 45 "$exe" --version
 }
+check_roxy() { pkg roxybrowser || pkg roxy-browser || has roxybrowser; }
+install_roxy() { browser_install https://dl.roxybrowser.com/app-download/Linux-64-latest roxy; }
 check_chrome() { pkg google-chrome-stable || has google-chrome; }
 check_one() {
   local p
@@ -279,9 +282,18 @@ install_docker() {
 }
 browser_install() {
   local url=$1 expected=$2 deb="$work/$2.deb" name
-  fetch "$url" "$deb" || return 1
+  if [[ $expected == roxy && -n ${ROXYBROWSER_DEB:-} ]]; then
+    [[ -f $ROXYBROWSER_DEB ]] && cp -- "$ROXYBROWSER_DEB" "$deb" || return 1
+  elif ! fetch "$url" "$deb"; then
+    if [[ $expected == roxy ]]; then
+      echo 'RoxyBrowser download failed. For a local run, set ROXYBROWSER_DEB to the official .deb from https://roxybrowser.com/download'
+    fi
+    return 1
+  fi
   name=$(dpkg-deb -f "$deb" Package) || return 1
   case "$expected/$name" in
+    roxy/roxybrowser|roxy/roxy-browser)
+      [[ $(dpkg-deb -f "$deb" Architecture) == amd64 ]] || { echo 'Expected RoxyBrowser amd64'; return 1; } ;;
     chrome/google-chrome-stable|one/onebrowser|one/onebrowser-browser|one/1browser|one/1browser-browser|one/onebrowser-browser-stable|one/1browser-stable) ;;
     *) echo "Unexpected package name: $name"; return 1 ;;
   esac
@@ -709,6 +721,7 @@ DATA={
  'flameshot':'.config/flameshot .config/autostart/org.flameshot.Flameshot.desktop',
  'mousepad':'.config/Mousepad .config/mousepad',
  'xfce4-clipman':'.cache/xfce4/clipman .config/xfce4/panel/clipman-actions.xml .config/xfce4/xfconf/xfce-perchannel-xml/xfce4-clipman.xml',
+ 'roxy':'.config/RoxyBrowser .config/roxybrowser .cache/RoxyBrowser .cache/roxybrowser .local/share/RoxyBrowser .local/share/roxybrowser .local/state/RoxyBrowser .local/state/roxybrowser',
  'chrome':'.config/google-chrome .cache/google-chrome',
  'one':'.config/1browser .cache/1browser .config/1Browser .cache/1Browser .config/onebrowser-browser .cache/onebrowser-browser',
  'claude':'.claude .claude.json .claude.json.backup .cache/claude .config/claude .local/state/claude',
@@ -717,8 +730,8 @@ DATA={
  'docker':'.docker', 'node':'.nvm/.cache', 'zsh':'.zcompdump .zsh_history .cache/p10k-instant-prompt',
 }
 NPM={'claude':('@anthropic-ai/claude-code',),'opencode':('@opencode/cli','opencode-ai'),'pnpm':('pnpm','@pnpm/exe')}
-BINS={'claude':'claude','opencode':'opencode','node':'node','pnpm':'pnpm','hermes':'hermes','uv':'uv','ghostty':'ghostty','chrome':'google-chrome','one':'1browser'}
-APT={'chrome':['google-chrome-stable'], 'one':'onebrowser-browser onebrowser 1browser 1browser-browser onebrowser-browser-stable 1browser-stable'.split(),
+BINS={'roxy':'roxybrowser','claude':'claude','opencode':'opencode','node':'node','pnpm':'pnpm','hermes':'hermes','uv':'uv','ghostty':'ghostty','chrome':'google-chrome','one':'1browser'}
+APT={'roxy':['roxybrowser','roxy-browser'],'chrome':['google-chrome-stable'], 'one':'onebrowser-browser onebrowser 1browser 1browser-browser onebrowser-browser-stable 1browser-stable'.split(),
      'docker':'docker-ce docker-ce-cli docker-buildx-plugin docker-compose-plugin docker-ce-rootless-extras docker.io docker-compose-v2'.split(),
      'zsh':['zsh'],'ghostty':['ghostty'],'node':['nodejs','npm'],'uv':['uv'],'pnpm':['pnpm']}
 CORE={'python3','ca-certificates','gnupg','software-properties-common','apt','sudo','dpkg','bash','coreutils','systemd','openssh-server','ubuntu-minimal'}
@@ -1267,7 +1280,7 @@ apply() {
     read -ra deps <<< "${bundles[i]}"
     for dep in "${deps[@]}"; do pkg "$dep" || need_sudo=1; done
     case ${installers[i]} in
-      install_chrome|install_one|install_docker) need_sudo=1 ;;
+      install_chrome|install_one|install_roxy|install_docker) need_sudo=1 ;;
       install_ghost) has ghostty || need_sudo=1 ;;
       install_zsh) if [[ $scope != --fonts && $scope != --updater-only && $(getent passwd "$me" | cut -d: -f7) != */zsh ]]; then need_sudo=1; fi ;;
     esac
@@ -1551,7 +1564,7 @@ draw() {
   [[ -n $notice ]] && info=$notice
   short="Ubuntu 24.04 · amd64 · $location"
   local out
-  printf -v out '\033[H  %s%s  %sv5.2.1%s\033[K\n  %s%.*s%s\033[K\n  %s%s\033[K\n%s\033[K\n  %s%d installed  %s%d selected  %s%d/%d%s\033[K\n  %s%.*s%s\033[K\n  %s%.*s%s\033[K\n  %s%.*s%s\033[K\n  %s%.*s%s\033[J' \
+  printf -v out '\033[H  %s%s  %sv5.3.0%s\033[K\n  %s%.*s%s\033[K\n  %s%s\033[K\n%s\033[K\n  %s%d installed  %s%d selected  %s%d/%d%s\033[K\n  %s%.*s%s\033[K\n  %s%.*s%s\033[K\n  %s%.*s%s\033[K\n  %s%.*s%s\033[J' \
     "$banner" "$reset" "$muted" "$reset" "$muted" "$((cols-3))" "$short" "$reset" "$modebar" "$reset" "$body" \
     "$green" "$installed" "$lavender" "$count" "$muted" "$((${#visible[@]} ? cursor+1 : 0))" "${#visible[@]}" "$reset" \
     "$peach" "$((cols-3))" "$warn" "$reset" "$peach" "$((cols-3))" "$hint" "$reset" \

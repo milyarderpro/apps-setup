@@ -1,4 +1,4 @@
-# Apps Setup · Ubuntu 5.2.1
+# Apps Setup · Ubuntu 5.3.0
 
 A single-file Bash installer and uninstaller for Ubuntu 24.04 LTS on amd64. Use the same keyboard checklist on a workstation or over SSH. The seven categories cover system utilities, terminal tools, shell and appearance, development, containers and AI, browsers, and desktop utilities.
 
@@ -69,7 +69,8 @@ Press Tab to see installed applications, protected entries and detected **leftov
 - Selected tools can require other packages. Zsh needs Git, Python, Fzf and font tools. The pnpm installer needs npm. If npm is missing, also select Node.js.
 - The Zsh bundle installs Oh My Zsh, Powerlevel10k, MesloLGS NF, zsh-z, fzf-tab, autosuggestions and syntax highlighting. It changes the login shell to Zsh. Unknown custom profiles are protected. Managed profile changes are backed up. Use `--fonts` locally if your SSH terminal needs the fonts.
 - Docker CE includes Compose and Buildx and starts at boot. **The docker group grants root-level access to the account and its agents.** Use `--no-docker-group` to skip granting access. This option preserves existing memberships. Sign in again to activate new permissions.
-- Ghostty uses a classic Snap. Its default theme is written only when the config is absent. Chrome and 1Browser use vendor packages. When detected during APT setup, a known erroneous 1Browser source pointing to Google's Chrome repository is moved to a disabled file. Review 1Browser updates separately.
+- RoxyBrowser uses the vendor’s latest Linux amd64 download. If the server refuses the download, you can supply an official package explicitly for a local run with `ROXYBROWSER_DEB="$HOME/Downloads/your-file.deb" bash install.sh`. Replace the filename with the trusted download. Package name and architecture checks do not authenticate a file. Clean removal targets only directories named `RoxyBrowser` or `roxybrowser` under `~/.config`, `~/.cache`, `~/.local/share` and `~/.local/state`. Custom profile locations and cloud data remain untouched.
+- Ghostty uses a classic Snap. Its default theme is written only when the config is absent. Chrome, 1Browser and [RoxyBrowser](https://roxybrowser.com/download) use vendor packages. When detected during APT setup, a known erroneous 1Browser source pointing to Google's Chrome repository is moved to a disabled file. Review 1Browser updates separately.
 - NVM, uv and Hermes use upstream installers. Review their sources before deploying. Hermes runs its noninteractive installer. Model credentials, GitHub login and Telegram setup remain manual.
 - The installer does not perform a full system upgrade, remove deselected applications, create a Projects folder or reboot. Third-party package installers and dependencies can make their own changes.
 

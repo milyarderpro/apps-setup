@@ -19,3 +19,46 @@ runuser -u tester -- bash -ec '
 /usr/sbin/sshd -o ListenAddress=127.0.0.1 -o PasswordAuthentication=no
 runuser -u tester -- python3 tests/ubuntu.py --remote
 runuser -u tester -- python3 tests/ubuntu.py
+
+# Exercise the RoxyBrowser installer with a harmless local package, never vendor code.
+runuser -u tester -- bash -e <<'FIXTURE'
+source ubuntu-setup.sh
+work=$(mktemp -d)
+chmod 711 "$work"
+mkdir -p "$work/pkg/DEBIAN"
+export ROXYBROWSER_DEB="$work/fixture.deb"
+build_fixture() {
+  printf 'Package: %s\nVersion: 1.0\nArchitecture: %s\nMaintainer: Test <test@example.org>\nDescription: Empty test fixture\n' "$1" "$2" >"$work/pkg/DEBIAN/control"
+  dpkg-deb --root-owner-group -b "$work/pkg" "$ROXYBROWSER_DEB"
+}
+build_fixture unexpected amd64
+if install_roxy; then exit 1; fi
+build_fixture roxybrowser arm64
+if install_roxy; then exit 1; fi
+build_fixture roxybrowser amd64
+refreshed=1
+install_roxy
+check_roxy
+mkdir -p ~/.config/RoxyBrowser ~/.cache/roxybrowser
+touch ~/.config/RoxyBrowser/settings ~/.cache/roxybrowser/data
+rm -rf -- "$work"
+FIXTURE
+runuser -u tester -- python3 - <<'PY'
+import pexpect
+from pathlib import Path
+for keep in (True,False):
+    c=pexpect.spawn('/bin/bash',['-c','source ubuntu-setup.sh; add_custom roxy RoxyBrowser check_roxy install_roxy; manage remove 1'],encoding='utf-8',timeout=60,dimensions=(40,100))
+    c.expect_exact('~/.config/RoxyBrowser')
+    if keep:
+        c.expect_exact('APT roxybrowser')
+        c.expect_exact('[y/N]')
+        c.send(' ')
+        c.expect_exact('☐ Remove configuration')
+    c.expect_exact('[y/N]')
+    c.send('y')
+    c.expect_exact('1 removed')
+    c.expect(pexpect.EOF)
+    for f in ['.config/RoxyBrowser/settings','.cache/roxybrowser/data']:
+        assert (Path.home()/f).exists()==keep
+PY
+runuser -u tester -- bash -c 'source ubuntu-setup.sh; ! check_roxy'
