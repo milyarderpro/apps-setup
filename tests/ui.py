@@ -1,0 +1,106 @@
+"""Regression checks in an isolated HOME. No privileged operations."""
+from pathlib import Path
+import sys, os, tempfile, subprocess, shutil, hashlib, json, pexpect
+base=Path('ubuntu-setup.sh').read_text()
+assert '$ID == ubuntu' in base
+with tempfile.TemporaryDirectory() as tmp:
+    home=Path(tmp)
+    mock=home/'mock'
+    mock.mkdir()
+    def cmd(name,s):
+        p=mock/name
+        p.write_text('#!/bin/bash\n'+s+'\n')
+        p.chmod(0o755)
+    cmd('gum','echo "${!#}"')
+    cmd('ssh','''[[ $1 == -M ]] && exit 0
+exec bash -c "${!#}"''')
+    env=dict(HOME=tmp,TMPDIR=tmp,TERM='xterm-256color',LANG='C.UTF-8',PATH=str(mock)+':/usr/bin:/bin')
+    s=base.replace('$ID == ubuntu && $VERSION_ID == 24.04','1 == 1')
+    s=s.replace('HOME!=Path(ACCOUNT.pw_dir)','HOME!=Path('+repr(tmp)+')')
+    s=s.replace("DB=inventory()","DB={}")
+    s=s.replace("if not rows or","if not rows or")
+    s=s.replace("    rows=[(k,l,m,d.split())", "    rows=[(k,l,m,d.split())")
+    s=s.replace("def make(key,label,kind,pkgs,scope):","def make(key,label,kind,pkgs,scope):\n    if key!='opencode': return Plan(key,label)")
+    s=s.replace('/usr/bin/sudo','/nonexistent-test-no-sudo')
+    script=home/'test.sh';script.write_text(s)
+    (home/'.opencode/bin').mkdir(parents=True)
+    (home/'.local/bin').mkdir(parents=True)
+    (home/'.config/opencode').mkdir(parents=True)
+    f=home/'.opencode/bin/opencode'
+    data=home/'.config/opencode/settings'
+    data.write_text('secret')
+    keep=home/'project'
+    keep.mkdir()
+    (keep/'file').write_text('unchanged')
+    (data.parent/'external').symlink_to(keep)
+    def native():
+        f.parent.mkdir(exist_ok=True,parents=True)
+        f.write_text('#!/bin/bash\necho 2.0.0\n')
+        f.chmod(0o755)
+        (home/'.local/bin/opencode').symlink_to(f)
+    native()
+    def cli(*args):
+        return subprocess.check_output(['/bin/bash',str(script),*args],env=env,text=True)
+    assert 'Installed   OpenCode CLI' in cli('--check')
+    def start(remote=False):
+        c=pexpect.spawn('/bin/bash',[str(script)]+(['--remote','user@host'] if remote else []),env=env,encoding='utf-8',timeout=12,dimensions=(26,80))
+        c.expect_exact('0 selected')
+        c.expect_exact('Tab Uninstall')
+        return c
+    def key(send,expect):
+        c.send(send)
+        c.expect_exact(expect)
+    c=start(True)
+    key('\r','Nothing selected.')
+    key(' ','1 selected')
+    key('\t','0 selected')
+    key('a','0 selected')
+    key('\r','Nothing selected.')
+    key(' ','1 selected')
+    key('\t','1 selected')
+    key('d','0 selected')
+    key('\t','1 selected')
+    key('\r','Remove configuration')
+    key('n','Tab Install')
+    assert f.exists() and data.exists()
+    key('\r','Remove configuration')
+    key('y','Type DELETE')
+    key('no\r','Tab Install')
+    assert f.exists() and data.exists()
+    key('\r','Remove configuration')
+    key(' ','☐ Remove configuration')
+    key('y','Press Enter to rescan')
+    assert not f.exists() and data.exists()
+    key('\r','leftovers')
+    key(' ','1 selected')
+    key('\r','Remove configuration')
+    key('y','Type DELETE')
+    key('DELETE\r','Press Enter to rescan')
+    assert not data.exists() and (keep/'file').read_text()=='unchanged'
+    key('\r','No removable apps')
+    c.send('\x1b');c.expect(pexpect.EOF)
+    print('Local and remote UI, zero defaults, mode isolation, decline, keep, leftovers and cleanup OK')
+    native()
+    (home/'.config/opencode').symlink_to(keep)
+    c=start()
+    key('\t','Review before deleting')
+    key(' ','1 selected')
+    key('\r','Remove configuration')
+    key('y','Type DELETE')
+    key('DELETE\r','Press Enter to rescan')
+    assert not f.exists() and (keep/'file').read_text()=='unchanged'
+    c.send('\x1b');c.expect(pexpect.EOF)
+    print('Symlink target unchanged')
+    (home/'.config/opencode').unlink(missing_ok=True)
+    native()
+    (home/'.opencode/.git').mkdir()
+    c=start()
+    key('\t','Review before deleting')
+    key(' ','1 selected')
+    key('\r','Remove configuration')
+    key('y','Type DELETE')
+    key('DELETE\r','Project found')
+    c.send('\x1b');c.expect(pexpect.EOF)
+    assert f.exists()
+    print('Nested project protected')
+

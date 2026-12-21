@@ -1,48 +1,56 @@
-name: Publish Ubuntu Setup
+name: Test and publish Ubuntu Setup
 on:
   workflow_dispatch:
   push:
-    branches: [main]
-    paths: ['.github/workflows/release.yml']
+    branches: [main, feature/v5.2-uninstall]
+    paths: ['ubuntu-setup.sh', 'install.sh', 'tests/**', '.github/workflows/release.yml']
 permissions:
-  contents: write
-concurrency: publish-apps-setup
+  contents: read
 jobs:
-  release:
-    if: github.ref == 'refs/heads/main'
+  test:
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    env:
-      VERSION: v5.1.0
+    timeout-minutes: 12
     steps:
-      - name: Fetch scripts from this exact revision
-        env:
-          GH_TOKEN: ${{ github.token }}
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Check inventory and interactive protections
         run: |
           set -euo pipefail
-          for file in ubuntu-setup.sh install.sh; do
-            gh api -H 'Accept: application/vnd.github.raw+json' "repos/$GITHUB_REPOSITORY/contents/$file?ref=$GITHUB_SHA" > "$file"
-            bash -n "$file"
-          done
-          sha256sum ubuntu-setup.sh > ubuntu-setup.sh.sha256
-      - name: Test inventory and check the release digest
-        run: |
-          set -euo pipefail
-          bash ubuntu-setup.sh --help
+          bash -n ubuntu-setup.sh
+          bash -n install.sh
           bash ubuntu-setup.sh --check | tee inventory.txt
           grep -F 'Claude Code CLI' inventory.txt
           grep -F 'OpenCode CLI' inventory.txt
-          sha256sum --check ubuntu-setup.sh.sha256
-      - name: Publish release and checksum
+          sudo apt-get update -qq
+          sudo apt-get install -y python3-pexpect
+          /usr/bin/python3 tests/ui.py
+      - name: Exercise APT over loopback SSH and locally in isolated Ubuntu
+        run: |
+          docker run --rm -v "$PWD:/src:ro" -w /src -e APPS_SETUP_TEST=isolated ubuntu:24.04 bash tests/ubuntu.sh
+  release:
+    needs: test
+    if: github.ref == 'refs/heads/main'
+    permissions:
+      contents: write
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    concurrency: publish-apps-setup
+    env:
+      VERSION: v5.2.0
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Publish immutable version with digest
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          gh release create "$VERSION" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --latest \
-            --title "Ubuntu Setup $VERSION" \
-            --notes "Interactive Ubuntu 24.04 amd64 setup for local machines and SSH targets. Review the README and installer before use." \
-            ubuntu-setup.sh ubuntu-setup.sh.sha256
-      - name: Verify public launcher and remote argument forwarding
-        run: |
-          set -euo pipefail
-          bash install.sh --remote user@host --help
+          sha256sum ubuntu-setup.sh > ubuntu-setup.sh.sha256
+          if gh release view "$VERSION" >/dev/null 2>&1; then
+            echo "Already released. Bump VERSION for new releases."
+            exit 0
+          fi
+          gh release create "$VERSION" --target "$GITHUB_SHA" --latest --title "Ubuntu Setup $VERSION" --notes "Install and Uninstall now start empty. Use Tab to switch modes. Review the cleanup preview before confirming. Clean mode removes local data and requires DELETE." ubuntu-setup.sh ubuntu-setup.sh.sha256
+          bash install.sh --help

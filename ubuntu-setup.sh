@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# Ubuntu Setup 5.1 • Ubuntu 24.04 amd64 • Bash 5+
+# Ubuntu Setup 5.2 • Ubuntu 24.04 amd64 • Bash 5+
 # Run as the account being configured. No sudo in front of this script.
 set -o pipefail
 usage() {
 cat <<'USAGE'
-Ubuntu Setup 5.1
+Ubuntu Setup 5.2
   bash ubuntu-setup.sh [--remote user@host] [--check] [options]
   --check             Print the inventory without Gum, sudo or installation
   --no-docker         Exclude Docker
@@ -14,9 +14,10 @@ Ubuntu Setup 5.1
   --fonts             MesloLGS NF only (run locally for the SSH client)
   --updater-only      Maintain zsh-update in an existing managed setup
   --fix-path          Include a separate shell PATH repair if needed
-  --all, --menu       Open the checklist with missing items selected
+  --all, --menu       Open the checklist with no items selected
   --help              Show this help
-Up/Down move, Space toggles, A selects all, D clears. Enter then Y installs.
+Tab switches Install / Uninstall. Both start empty. Space toggles. D clears.
+A selects all eligible installs only. Review removal before Y. Clean needs DELETE.
 Esc cancels. No selection removes existing software. Ubuntu 24.04 amd64 only.
 USAGE
 }
@@ -31,8 +32,10 @@ gd="${XDG_CONFIG_HOME:-$HOME/.config}/ghostty"
 declare -a titles groups detectors installers bundles opts done_list
 declare -A index
 category() { section=$1; }
+declare -a ids
 register() {
   [[ $1 =~ ^[a-z0-9][a-z0-9+._-]*$ && ! ${index[$1]+yes} ]] || die "Duplicate or invalid application ID: $1"
+  ids+=("$1")
   index[$1]=${#titles[@]}
   groups+=("$section"); titles+=("$2"); detectors+=("$3"); installers+=("$4"); bundles+=("$5")
 }
@@ -657,12 +660,529 @@ probe() {
   "${detectors[i]}" "$i" >/dev/null 2>&1; rc=$?
   case $rc in 0|1|2|3) return "$rc" ;; *) return 3 ;; esac
 }
+manage() {
+  local i fields=()
+  for i in "${!titles[@]}"; do
+    fields+=("${ids[i]}" "${titles[i]}" "${installers[i]}" "${bundles[i]}")
+  done
+  /usr/bin/python3 -I - "$1" "$scope" "$2" "${fields[@]}" <<'PY52'
+"""Local removal engine. Never interpret manifest strings as commands or paths."""
+import os, sys, re, stat, json, time, shutil, subprocess, tempfile, termios, tty, select, pwd
+from pathlib import Path
+from contextlib import contextmanager
+from dataclasses import dataclass, field
+
+HOME = Path.home()
+ACCOUNT = pwd.getpwuid(os.getuid())
+STATE = HOME/'.local/state/ubuntu-setup'
+MAN = STATE/'manifests'
+LOG = None
+env = dict(os.environ, LC_ALL="C", DEBIAN_FRONTEND="noninteractive")
+class Refuse(Exception): pass
+
+def run(*args, optional=False):
+    p = subprocess.run(args, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                       errors='replace', env=env, stdin=subprocess.DEVNULL)
+    if p.returncode and not optional:
+        raise Refuse(f"{Path(args[0]).name} failed ({p.returncode})")
+    return p.stdout.strip() if not p.returncode else ''
+
+def inventory():
+    s=run('/usr/bin/dpkg-query','-W','-f=${Package}\\t${db:Status-Abbrev}\\t${Version}\\t${Essential}\\t${Protected}\\t${Priority}\\n')
+    return {r[0]:r[1:] for line in s.splitlines() if len(r:=line.split('\t'))>=6}
+DB=inventory()
+def installed(p):
+    return DB.get(p,[''])[0][1:2]=='i'
+def pkg_config(p):
+    return DB.get(p,[''])[0][1:2]=='c'
+def exists(rel):
+    return os.path.lexists(HOME/rel)
+
+# Each entry is a literal path relative to this account. No expansion, globs or sudo.
+DATA={
+ 'git':'.cache/git', 'wget':'.wget-hsts .wgetrc', 'curl':'.curlrc .config/curl',
+ 'nano':'.nanorc .config/nano .local/share/nano', 'tmux':'.tmux.conf .config/tmux',
+ 'htop':'.config/htop', 'btop':'.config/btop', 'ripgrep':'.ripgreprc',
+ 'fzf':'.fzf.bash .fzf.zsh .fzf-history', 'gh':'.config/gh .cache/gh',
+ 'uv':'.cache/uv .config/uv', 'pnpm':'.config/pnpm .cache/pnpm',
+ 'ghostty':'.config/ghostty .cache/ghostty snap/ghostty .local/share/applications/ghostty_ghostty.desktop .local/share/applications/ghostty_com.mitchellh.ghostty.desktop',
+ 'flameshot':'.config/flameshot .config/autostart/org.flameshot.Flameshot.desktop',
+ 'mousepad':'.config/Mousepad .config/mousepad',
+ 'xfce4-clipman':'.cache/xfce4/clipman .config/xfce4/panel/clipman-actions.xml .config/xfce4/xfconf/xfce-perchannel-xml/xfce4-clipman.xml',
+ 'chrome':'.config/google-chrome .cache/google-chrome',
+ 'one':'.config/1browser .cache/1browser .config/1Browser .cache/1Browser .config/onebrowser-browser .cache/onebrowser-browser',
+ 'claude':'.claude .claude.json .claude.json.backup .cache/claude .config/claude .local/state/claude',
+ 'opencode':'.config/opencode .local/share/opencode .local/state/opencode .cache/opencode .opencode',
+ 'hermes':'.hermes .cache/hermes .config/hermes',
+ 'docker':'.docker', 'node':'.nvm/.cache', 'zsh':'.zcompdump .zsh_history .cache/p10k-instant-prompt',
+}
+NPM={'claude':('@anthropic-ai/claude-code',),'opencode':('@opencode/cli','opencode-ai'),'pnpm':('pnpm','@pnpm/exe')}
+BINS={'claude':'claude','opencode':'opencode','node':'node','pnpm':'pnpm','hermes':'hermes','uv':'uv','ghostty':'ghostty','chrome':'google-chrome','one':'1browser'}
+APT={'chrome':['google-chrome-stable'], 'one':'onebrowser-browser onebrowser 1browser 1browser-browser onebrowser-browser-stable 1browser-stable'.split(),
+     'docker':'docker-ce docker-ce-cli docker-buildx-plugin docker-compose-plugin docker-ce-rootless-extras docker.io docker-compose-v2'.split(),
+     'zsh':['zsh'],'ghostty':['ghostty'],'node':['nodejs','npm'],'uv':['uv'],'pnpm':['pnpm']}
+CORE={'python3','ca-certificates','gnupg','software-properties-common','apt','sudo','dpkg','bash','coreutils','systemd','openssh-server','ubuntu-minimal'}
+REPOS={
+ 'docker':['/etc/apt/sources.list.d/setup-vps-docker.sources','/etc/apt/sources.list.d/docker.list','/etc/apt/sources.list.d/docker.sources'],
+ 'chrome':['/etc/apt/sources.list.d/google-chrome.sources','/etc/apt/sources.list.d/google-chrome.list'],
+ 'one':['/etc/apt/sources.list.d/onebrowser-browser.sources','/etc/apt/sources.list.d/onebrowser-browser.sources.disabled']}
+KEYS={'docker':'/etc/apt/keyrings/docker.asc','chrome':'/usr/share/keyrings/google-chrome.gpg','one':'/usr/share/keyrings/onebrowser-browser.gpg'}
+def mounts():
+    return {Path(re.sub(r'\\([0-7]{3})',lambda m:chr(int(m[1],8)),s.split()[4]))
+            for s in Path('/proc/self/mountinfo').read_text().splitlines()}
+def safe(rel):
+    if not rel or Path(rel).is_absolute() or '..' in Path(rel).parts or rel=='.':
+        raise Refuse('Unsafe location')
+    p=HOME/rel
+    if HOME==Path('/') or not HOME.is_absolute() or HOME!=Path(ACCOUNT.pw_dir) or HOME.resolve()!=HOME:
+        raise Refuse('Unverified account home')
+    if p.parent.resolve()!=p.parent:
+        raise Refuse(f'Symlinked parent: {rel}')
+    if any(p==m or p in m.parents for m in mounts()): raise Refuse(f'Mount below {rel}')
+    return p
+
+def protect_tree(rel):
+    p=safe(rel)
+    if p.is_symlink() or not p.is_dir(): return
+    def fail(e): raise Refuse('Cannot inspect '+rel)
+    for root,dirs,files in os.walk(p,onerror=fail,followlinks=False):
+        name=Path(root).relative_to(HOME).as_posix()
+        if '.git' in dirs+files:
+            if name=='.hermes/hermes-agent':
+                if run('git','-C',root,'status','--porcelain','--untracked-files=normal'):
+                    raise Refuse('Preserve modified Hermes checkout')
+            elif name=='.oh-my-zsh' or name in ZREPOS:
+                if run('git','-C',root,'status','--porcelain','--untracked-files=normal'):
+                    raise Refuse('Preserve local Zsh edits')
+            else: raise Refuse(f'Project found in {rel}')
+            if '.git' in dirs: dirs.remove('.git')
+        if name=='.hermes' and any(d in dirs and os.listdir(Path(root)/d) for d in ['projects','workspace','workspaces']):
+            raise Refuse('Move Hermes workspaces before cleanup')
+
+def erase(rel):
+    p=safe(rel)
+    if not exists(rel): return
+    if p.is_symlink() or p.is_file(): p.unlink()
+    elif p.is_dir() and shutil.rmtree.avoids_symlink_attacks:
+        protect_tree(rel)
+        shutil.rmtree(p)
+    else: raise Refuse(f'Unsafe type: {rel}')
+
+def atom(path, content, mode=0o600):
+    safe(str(path.relative_to(HOME)))
+    path.parent.mkdir(mode=0o700,parents=True,exist_ok=True)
+    with tempfile.NamedTemporaryFile(dir=path.parent,delete=False) as f:
+        f.write(content); os.fchmod(f.fileno(),mode)
+    os.replace(f.name,path)
+def statefile(key):
+    return MAN/(key+'.json')
+def record(key):
+    try:
+        p=safe(str(statefile(key).relative_to(HOME)))
+        if p.is_symlink() or p.stat().st_size>100000: return {}
+        obj=json.loads(p.read_bytes())
+        return obj if isinstance(obj,dict) and obj.get('id')==key else {}
+    except (OSError,ValueError,Refuse): return {}
+
+ZREPOS={'.oh-my-zsh/custom/themes/powerlevel10k'}|{'.oh-my-zsh/custom/plugins/'+x for x in ('zsh-z','fzf-tab','zsh-autosuggestions','zsh-syntax-highlighting')}
+@dataclass
+class Plan:
+    key:str
+    label:str
+    method:str=''
+    packages:list=field(default_factory=list)
+    programs:list=field(default_factory=list)
+    data:list=field(default_factory=list)
+    special:list=field(default_factory=list)
+    pkgconfig:list=field(default_factory=list)
+    sources:list=field(default_factory=list)
+    why:str=''
+    manager:tuple=()
+    def paths(self, clean):
+        paths=self.programs+(self.data if clean else [])
+        return [p for p in paths if not any(Path(q) in Path(p).parents for q in paths)]
+    def status(self):
+        if self.why: return '3'
+        if self.programs or self.packages or self.method: return '1'
+        if self.data or self.pkgconfig or self.sources: return '2'
+        return '0'
+
+def manager(key,exe):
+    if key not in NPM: return ()
+    for parent in exe.resolve().parents:
+        for pkg in NPM[key]:
+            if not parent.as_posix().endswith('/node_modules/'+pkg): continue
+            if not (parent/'package.json').is_file(): continue
+            try:
+                if json.loads((parent/'package.json').read_text()).get('name')!=pkg: continue
+            except (ValueError,OSError): continue
+            prefix=parent
+            for _ in pkg.split('/'): prefix=prefix.parent
+            if prefix.parent.name!='lib': continue
+            prefix=prefix.parent.parent
+            if HOME in prefix.parents and prefix.resolve()==prefix and shutil.which('npm'):
+                return ('npm','uninstall','--global','--ignore-scripts','--prefix',str(prefix),pkg)
+    if shutil.which('pnpm') and key!='pnpm' and '.local/share/pnpm' in str(exe) and HOME in exe.parents:
+        root=Path(run('pnpm','root','-g',optional=True))
+        for pkg in NPM[key]:
+            if HOME in root.parents and (root/pkg/'package.json').is_file():
+                return ('pnpm','remove','--global','--ignore-scripts',pkg)
+    return ()
+
+def repositories(key):
+    out=[]
+    for f in REPOS.get(key,[]):
+        p=Path(f)
+        if not p.is_file() or p.is_symlink() or p.resolve()!=p: continue
+        text=p.read_text(errors='replace')
+        urls=re.findall(r'https?://([^/\\s]+)',text)
+        domains={'chrome':{'dl.google.com'},'one':{'dl.google.com','releases-lin.1browser.com'},'docker':{'download.docker.com'}}
+        if urls and set(urls)<=domains[key] and (key!='one' or 'onebrowser-browser.gpg' in text):
+            out.append(f)
+    return out
+
+def make(key,label,kind,pkgs,scope):
+    p=Plan(key,label)
+    if key=='path' or (key=='zsh' and scope!='normal' and scope!='--zsh-only'): return p
+    names=pkgs if kind=='install_apt' else APT.get(key,[])
+    p.packages=[q for q in names if installed(q) and q not in CORE]
+    p.pkgconfig=[q for q in names if pkg_config(q) and q not in CORE]
+    if not p.packages and names and all(q in CORE for q in names) and any(installed(q) for q in names):
+        p.why='System package'
+    p.sources=repositories(key)
+    p.data=[s for s in DATA.get(key,'').split() if exists(s)]
+    if p.packages: p.method='APT'
+    exe=shutil.which(BINS.get(key,'_unknown_'))
+    if key=='ghostty' and Path('/snap/bin/ghostty').is_symlink():
+        if p.method: p.why='Multiple providers'
+        p.method='Snap'
+    if key=='node' and exists('.nvm/nvm.sh'):
+        if p.method: p.why='NVM and system Node coexist'
+        p.method='NVM'
+        p.programs=['.nvm']
+    if key=='zsh':
+        if exists('.oh-my-zsh/oh-my-zsh.sh') and exists('.zshrc') and not (HOME/'.zshrc').is_symlink() and '# Ubuntu Zsh setup v' in (HOME/'.zshrc').read_text(errors='replace'):
+            p.programs=['.oh-my-zsh']
+            p.method='Zsh bundle'
+            p.special.append('restore login shell and unlink managed profile')
+            if exists('.p10k.zsh') and (HOME/'.oh-my-zsh/custom/themes/powerlevel10k/config/p10k-rainbow.zsh').is_file() and (HOME/'.p10k.zsh').read_bytes()==(HOME/'.oh-my-zsh/custom/themes/powerlevel10k/config/p10k-rainbow.zsh').read_bytes(): p.data.append('.p10k.zsh')
+        elif p.packages or exists('.oh-my-zsh'): p.why='Custom shell'
+    if key=='docker' and p.packages:
+        p.special.append('stop local Docker service')
+        if Path('/var/lib/docker').exists(): p.special.append('/var/lib/docker (clean only, ALL local volumes and images)')
+    if key=='hermes' and exists('.hermes/hermes-agent/hermes'):
+        p.programs.append('.hermes/hermes-agent')
+        p.method='Hermes'
+    if key=='hermes' and exists('.config/systemd/user/hermes-gateway.service'):
+        p.programs.append('.config/systemd/user/hermes-gateway.service')
+        p.special.append('stop user gateway')
+    if key in NPM and exe:
+        p.manager=manager(key,Path(exe))
+        if p.manager: p.method=p.manager[0]
+    if key in ('claude','opencode','uv','pnpm','hermes') and not p.manager and not p.packages:
+        launcher='.local/bin/'+key
+        if key=='opencode' and exists('.opencode/bin/opencode'):
+            p.programs.append('.opencode/bin/opencode')
+        if key=='claude' and exists('.local/share/claude/versions'):
+            p.programs.append('.local/share/claude/versions')
+        if exists(launcher):
+            f=HOME/launcher
+            if f.is_symlink():
+                dest=f.resolve()
+                if not any(dest==HOME/q or HOME/q in dest.parents for q in p.programs): p.why='Unknown symlink'
+            elif key=='hermes':
+                if not f.is_file() or f.stat().st_size>65536 or b'hermes-agent' not in f.read_bytes(): p.why='Unknown launcher'
+            elif key=='uv':
+                if exists('.local/bin/uvx'): p.programs.append('.local/bin/uvx')
+            elif not record(key): p.why='Unknown binary'
+            p.programs.insert(0,launcher)
+        if p.programs and not p.method: p.method='Native'
+        if exe and not any(Path(exe)==HOME/q or Path(exe).resolve()==(HOME/q).resolve() for q in p.programs): p.why='Unknown provider'
+    if exe and not p.method and not p.packages: p.why='Unknown provider'
+    for q in p.paths(True):
+        try: safe(q)
+        except (Refuse,OSError): p.why='Unsafe path'
+    return p
+
+def snapshot(row,scope):
+    key,label,kind,deps=row
+    p=make(*row,scope)
+    files=p.programs+p.data+p.sources
+    for f in ['.bashrc','.zshrc','.p10k.zsh','.config/ghostty/config.ghostty']:
+        if exists(f): files.append(f)
+    statmap={}
+    for f in files:
+        if f.startswith('/'): path=Path(f)
+        else: path=safe(f)
+        st=path.lstat()
+        statmap[f]=[st.st_mtime_ns,st.st_size]
+    binary=shutil.which(BINS.get(key,key))
+    versions={q:DB[q][1] for q in set(p.packages+deps) if installed(q)}
+    version=versions.get(key,'')
+    if not version and binary and key in ('opencode','claude','uv','node','pnpm','hermes','ghostty'):
+        try:
+            output=subprocess.run([binary,'--version'],capture_output=True,text=True,timeout=6,stdin=subprocess.DEVNULL).stdout
+            m=re.search(r'\b\d+\.\d+(?:\.\d+)?',output)
+            if m: version=m[0]
+        except (OSError,ValueError,subprocess.TimeoutExpired): pass
+    return dict(id=key,method=p.method or kind,version=version,packages=versions,files=statmap,executable=binary,
+                shell=ACCOUNT.pw_shell,services=[x for x in (['docker.service','docker.socket'] if key=='docker' else ['hermes-gateway.service'] if key=='hermes' else []) if run('systemctl','is-enabled',x,optional=True)])
+def manifest(row,scope,previous):
+    new=snapshot(row,scope)
+    old=json.loads(previous)
+    key=row[0]
+    saved=record(key)
+    new.update(installed_at=int(time.time()),previous_shell=saved.get('previous_shell',old['shell']),
+               preexisting=saved.get('preexisting',list(old['packages'])),
+               created=sorted(set(new['files'])-set(old['files'])|set(saved.get('created',[]))),
+               modified=[f for f in old['files'] if f in new['files'] and new['files'][f]!=old['files'][f]])
+    atom(statefile(key),json.dumps(new,indent=2).encode())
+
+def apt_plan(names,clean):
+    if not names: return []
+    for q in names:
+        if q in CORE or not re.fullmatch('[a-z0-9][a-z0-9.+-]*',q) or DB.get(q,[])[2:4].count('yes') or DB[q][-1] in ('required','important'):
+            raise Refuse('Protected system package '+q)
+    args=['/usr/bin/apt-get','-o','APT::Get::AutomaticRemove=false','purge' if clean else 'remove',*names]
+    report=run(args[0],'-s',*args[1:])
+    planned=set(re.findall(r'^(?:Remv|Purg) ([^ :\n]+)',report,re.M))
+    if planned!=set(names) or re.search(r'^(Inst|Conf) ',report,re.M):
+        raise Refuse('APT would change other packages: '+', '.join(sorted(planned-set(names))))
+    return args
+def apt_remove(names,clean):
+    if names:
+        args=apt_plan(names,clean)
+        run('/usr/bin/sudo',*args,'-y')
+        current=inventory()
+        if any(current.get(q,[''])[0][1:2] in ('i','c' if clean else 'i') for q in names):
+            raise Refuse('APT removal could not be verified')
+
+def profile(p,apply):
+    if p.key=='zsh' and p.method=='Zsh bundle':
+        f=safe('.zshrc')
+        if f.is_symlink(): raise Refuse('Linked profile')
+        text=f.read_text()
+        pat=r'(?ms)^# Ubuntu Zsh setup v[234]\nexport ZSH="\$HOME/\.oh-my-zsh"\nZSH_CUSTOM="\$ZSH/custom"\nPOWERLEVEL9K_DISABLE_CONFIGURATION_WIZARD=true\nZSH_THEME="powerlevel10k/powerlevel10k"\nzstyle [^\n]*\nplugins=\([^\n]*\)\nsource "\$ZSH/oh-my-zsh\.sh"\nsource "\$HOME/\.p10k\.zsh"\n'
+        edited,n=re.subn(pat,'',text)
+        if n!=1: raise Refuse('Custom Zsh profile. Preserve manually.')
+        edited=re.sub(r'(?ms)^zsh-update\(\) \{\n  emulate -L zsh\n.*?^\}\n?', '',edited,count=1)
+        if not apply: return
+        if ACCOUNT.pw_shell.endswith('/zsh'):
+            previous=record('zsh').get('previous_shell','')
+            shell=previous if previous in ('/bin/bash','/usr/bin/bash','/bin/sh','/bin/dash') and previous in Path('/etc/shells').read_text().splitlines() else '/bin/bash'
+            run('/usr/bin/sudo','/usr/bin/chsh','-s',shell,ACCOUNT.pw_name)
+            if pwd.getpwuid(os.getuid()).pw_shell!=shell: raise Refuse('Shell change failed')
+        atom(STATE/'backups'/('zshrc-'+str(time.time_ns())),f.read_bytes())
+        atom(f,edited.encode())
+    if p.key=='node' and apply:
+        for name in ('.bashrc','.zshrc'):
+            f=safe(name)
+            if not f.is_file() or f.is_symlink(): continue
+            content=f.read_bytes()
+            after=content.replace(b'export NVM_DIR="${NVM_DIR:-$HOME/.nvm}"\nif [ -s "$NVM_DIR/nvm.sh" ]; then . "$NVM_DIR/nvm.sh"; fi\n',b'')
+            if after!=content:
+                atom(STATE/'backups'/(name+str(time.time_ns())),content)
+                atom(f,after)
+
+def docker_guard():
+    if not Path('/var/lib/docker').exists(): return
+    if Path('/var/lib/docker').resolve()!=Path('/var/lib/docker') or any(str(m)=='/var/lib/docker' or str(m).startswith('/var/lib/docker/') for m in mounts()):
+        raise Refuse('Stop containers and unmount Docker storage first')
+    if run('/usr/bin/sudo','/usr/bin/docker','-H','unix:///var/run/docker.sock','info','--format','{{.DockerRootDir}}')!='/var/lib/docker':
+        raise Refuse('Custom Docker storage')
+def one_plan(p,clean):
+    if p.status() not in ('1','2'): raise Refuse('Protected or no longer installed')
+    if p.status()=='2' and not clean: return
+    if p.key=='zsh' and p.packages:
+        if any(x.pw_uid!=os.getuid() and x.pw_shell.endswith('/zsh') for x in pwd.getpwall()): raise Refuse('Zsh is another account’s login shell')
+    if p.method=='NVM':
+        if not clean: raise Refuse('NVM needs explicit clean removal')
+        if len(list((HOME/'.nvm/versions/node').glob('v*')))>1: raise Refuse('Multiple Node versions in use')
+        for f in (HOME/'.nvm/versions/node').glob('*/lib/node_modules/*'):
+            if f.name not in ('npm','corepack'): raise Refuse('Remove global npm tools first')
+    if p.key=='hermes' and Path('/etc/systemd/system/hermes-gateway.service').exists(): raise Refuse('System gateway protected')
+    names=p.packages+(p.pkgconfig if clean else [])
+    apt_plan(names,clean)
+    for rel in p.paths(clean): protect_tree(rel)
+    profile(p,False)
+    if p.key=='docker' and clean and p.packages: docker_guard()
+    if p.key=='docker' and p.packages:
+        if run('/usr/bin/sudo','/usr/bin/docker','-H','unix:///var/run/docker.sock','ps','-q'):
+            raise Refuse('Stop running containers first')
+        run('/usr/bin/sudo','/usr/bin/systemctl','stop','docker.socket','docker.service')
+    if p.key=='hermes' and '.config/systemd/user/hermes-gateway.service' in p.programs:
+        run('systemctl','--user','disable','--now','hermes-gateway.service')
+    profile(p,True)
+    if p.manager: run(*p.manager)
+    if p.method=='Snap':
+        run('/usr/bin/sudo','/usr/bin/snap','remove','ghostty',*(['--purge'] if clean else []))
+        if Path('/snap/bin/ghostty').is_symlink(): raise Refuse('Snap still installed')
+    apt_remove(names,clean)
+    for rel in p.programs:
+        if exists(rel): erase(rel)
+    if any(exists(q) for q in p.programs): raise Refuse('Launcher still present')
+    if p.manager and shutil.which(p.key): raise Refuse('Another provider remains')
+    if p.key=='hermes' and '.config/systemd/user/hermes-gateway.service' in p.programs:
+        run('systemctl','--user','daemon-reload')
+    if clean:
+        for rel in p.data: erase(rel)
+        if p.key=='docker' and p.packages and '/var/lib/docker (clean only, ALL local volumes and images)' in p.special:
+            if any(str(m)=='/var/lib/docker' or str(m).startswith('/var/lib/docker/') for m in mounts()): raise Refuse('Storage still mounted')
+            if Path('/var/lib/docker').resolve()!=Path('/var/lib/docker'): raise Refuse('Storage path changed')
+            run('/usr/bin/sudo','/usr/bin/rm','-rf','--one-file-system','--','/var/lib/docker')
+            if Path('/var/lib/docker').exists(): raise Refuse('Docker storage remains')
+        for source in p.sources:
+            if source in repositories(p.key): run('/usr/bin/sudo','/usr/bin/unlink',source)
+        if p.sources and p.key in KEYS:
+            k=KEYS[p.key]
+            others=[Path('/etc/apt/sources.list'),*Path('/etc/apt/sources.list.d').glob('*.list'),*Path('/etc/apt/sources.list.d').glob('*.sources')]
+            if Path(k).is_file() and Path(k).resolve()==Path(k) and not any(x.exists() and k in x.read_text(errors='ignore') for x in others):
+                run('/usr/bin/sudo','/usr/bin/unlink',k)
+        if any(exists(q) for q in p.data): raise Refuse('Data remains')
+    if statefile(p.key).exists(): erase(str(statefile(p.key).relative_to(HOME)))
+
+
+def size(p):
+    try:
+        x=subprocess.run(['du','-sx','-B1','--',p],stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,text=True,timeout=15)
+        return int(x.stdout.split()[0]) if x.returncode==0 else 0
+    except (OSError,ValueError,IndexError,subprocess.TimeoutExpired): return 0
+
+def escaped(s):
+    return ''.join(c if c.isprintable() else '?' for c in s)
+def preview(plans):
+    clean=True
+    offset=0
+    estimates={}
+    for p in plans:
+        for q in p.paths(True)+p.programs:
+            safe(q)
+            estimates[q]=size(HOME/q)
+    with open('/dev/tty','rb+',buffering=0) as t:
+        fd=t.fileno()
+        attrs=termios.tcgetattr(fd)
+        write=lambda s:t.write(s.encode())
+        try:
+            tty.setcbreak(fd)
+            while True:
+                w,h=os.get_terminal_size(fd)
+                if w<46 or h<13: return None
+                lines=[]
+                total=0
+                for p in plans:
+                    lines.append('  '+p.label+'  /  '+(p.method or 'leftovers'))
+                    for q in p.paths(clean):
+                        lines.append('    ~/'+q)
+                        total+=estimates[q]
+                    for q in p.packages+(p.pkgconfig if clean else []): lines.append('    APT '+q)
+                    if clean:
+                        for q in p.sources: lines.append('    '+q)
+                        if p.sources: lines.append('    unused vendor key if unshared')
+                    for q in p.special:
+                        if clean or 'clean only' not in q: lines.append('    '+q)
+                    if p.status()=='2' and not clean: lines.append('    Skip (keep data)')
+                cap=h-9
+                offset=min(max(0,offset),max(0,len(lines)-cap))
+                render=['  \033[1;38;2;243;139;168mUninstall   /   Review removal\033[0m','']
+                render.extend(escaped(s)[:w-2] for s in lines[offset:offset+cap])
+                render+=['',f'  {offset+1}–{min(len(lines),offset+cap)} of {len(lines)}   ↑ ↓ scroll',
+                         '  '+('☒' if clean else '☐')+' Remove configuration, cache and data',
+                         f'  Known user files: ~{total/(1<<20):.1f} MiB',
+                         '  Space toggle   Y confirm   N / Esc back']
+                write('\033[H\033[J'+'\r\n'.join(render))
+                c=t.read(1)
+                if c==b'\x1b':
+                    if not select.select([fd],[],[],0.10)[0]: return None
+                    if t.read(1)==b'[' and select.select([fd],[],[],0.10)[0]:
+                        offset+={b'A':-1,b'B':1}.get(t.read(1),0)
+                elif c in (b'n',b'N',b'\n',b'\r',b''): return None
+                elif c==b' ': clean=not clean; offset=0
+                elif c in (b'y',b'Y'):
+                    if offset+cap<len(lines):
+                        offset+=cap
+                        continue
+                    if clean:
+                        write('\r\n  Permanent removal. Type DELETE: ')
+                        answer=b''
+                        while True:
+                            b=t.read(1)
+                            if b in (b'',b'\x1b'): return None
+                            if b in (b'\n',b'\r'): break
+                            if b in (b'\x7f',b'\x08'):
+                                if answer: answer=answer[:-1]; write('\b \b')
+                            elif len(answer)<12 and b.isalpha(): answer+=b; t.write(b)
+                        if answer!=b'DELETE': return None
+                    return clean
+        finally: termios.tcsetattr(fd,termios.TCSANOW,attrs)
+
+def build(row,scope):
+    try: return make(*row,scope)
+    except (Refuse,OSError,ValueError,RuntimeError): return Plan(row[0],row[1],why='Unverified location')
+
+def main():
+    action,scope,mask,*fields=sys.argv[1:]
+    rows=[(k,l,m,d.split()) for k,l,m,d in zip(*[iter(fields)]*4)]
+    if not rows or len(rows)*4!=len(fields): raise Refuse('Invalid catalog')
+    if action=='scan':
+        print(''.join(build(r,scope).status() for r in rows))
+        return
+    if action=='before':
+        print(json.dumps(snapshot(rows[int(mask)],scope)))
+        return
+    if action=='after':
+        manifest(rows[int(mask)],scope,os.environ['SETUP_BEFORE'])
+        return
+    if action!='remove' or not re.fullmatch('[01]+',mask) or len(mask)!=len(rows): raise Refuse('Invalid selection')
+    pairs=[(row,build(row,scope)) for row,bit in zip(rows,mask) if bit=='1']
+    if not pairs or any(p.status() not in ('1','2') for _,p in pairs): return 42
+    clean=preview([p for _,p in pairs])
+    if clean is None: return 42
+    print('\033[H\033[J\033[?25h  Removing selected applications…',flush=True)
+    if any(p.packages or p.pkgconfig or p.sources or p.method in ('Snap','Zsh bundle') for _,p in pairs):
+        if subprocess.call(['/usr/bin/sudo','-v']): return 1
+    logdir=safe('.local/state/ubuntu-setup/logs')
+    logdir.mkdir(mode=0o700,parents=True,exist_ok=True)
+    errors=ok=skipped=0
+    before=shutil.disk_usage(HOME).free
+    with tempfile.NamedTemporaryFile(dir=logdir,prefix='remove-',mode='w',delete=False) as log:
+        for row,p in sorted(pairs,key=lambda x:x[1].key in ('git','node','curl','fzf')):
+            if p.status()=='2' and not clean:
+                skipped+=1; continue
+            try:
+                global DB
+                DB=inventory()
+                if build(row,scope)!=p: raise Refuse('Plan changed. Scan again.')
+                one_plan(p,clean)
+                DB=inventory()
+                remaining=build(row,scope)
+                if remaining.status() in ('1','3') or clean and remaining.status()=='2': raise Refuse('Remaining components. Review before retrying.')
+                msg='✓ '+p.label+' removed'
+                ok+=1
+            except (OSError,Refuse,ValueError,RuntimeError) as ex:
+                errors+=1
+                msg='× '+p.label+' · '+escaped(str(ex))
+            print(msg,flush=True); print(msg,file=log)
+        diff=shutil.disk_usage(HOME).free-before
+        print(f'{ok} removed · {skipped} skipped · {errors} failed   Home free space Δ {diff/(1<<20):+.1f} MiB')
+        print('Log:',log.name)
+    return int(bool(errors))
+
+try: sys.exit(main())
+except KeyboardInterrupt: sys.exit(130)
+except (Refuse,OSError,ValueError,RuntimeError) as ex:
+    print('Stopped:',escaped(str(ex)),file=sys.stderr); sys.exit(1)
+
+PY52
+}
 scan() {
   local i states='' needs=0 src=0
   for i in "${!titles[@]}"; do probe "$i"; states+=$?; done
   has npm || needs=1
   bad_source && src=1
-  echo "US5 $states $needs $src"
+  local removals
+  if [[ -x /usr/bin/python3 ]] && removals=$(manage scan 0); then :
+  else removals=${states//?/0}; echo "Uninstall unavailable. Check system Python 3." >&2; fi
+  echo "US5 $states $needs $src $removals"
 }
 run_item() {
   local i=$1 deps=()
@@ -723,7 +1243,14 @@ apply() {
     esac
     if ((need_sudo)); then sudo -v || return 1; fi
     if [[ -t 1 ]]; then spin "[$pos/$total] $label" & spid=$!; fi
+    local before
+    before=$(manage before "$i" 2>>"$log") || before=''
     run_item "$i" </dev/null >>"$log" 2>&1; rc=$?
+    if ((rc==0)); then
+      if [[ -z $before ]] || ! SETUP_BEFORE="$before" manage after "$i" >>"$log" 2>&1; then
+        echo "Warning: no verified manifest for $label." >&2
+      fi
+    fi
     finish_spin
     if ((rc==0)); then
       ((ok+=1)); printf '✓ %s   Installed\n' "$label"
@@ -753,6 +1280,10 @@ target_main() {
     check=1
     load_nvm || :
     scan
+  elif [[ $1 == remove ]]; then
+    check=1
+    load_nvm || :
+    manage remove "$mask"
   else
     check=0
     if [[ ${index[node]+x} && ${mask:${index[node]}:1} == 1 ]] || [[ ${index[pnpm]+x} && ${mask:${index[pnpm]}:1} == 1 ]]; then load_nvm || :; fi
@@ -786,7 +1317,7 @@ connect() {
 execute() {
   local action=$1 tty=-T payload
   if [[ -z $target ]]; then (target_main "$action"); return $?; fi
-  [[ $action == apply ]] && tty=-tt
+  [[ $action == apply || $action == remove ]] && tty=-tt
   payload=$(base64 -w0 < "$self") || return 1
   # Arguments in opts are fixed switches from the parser. mask consists of bits only.
   ssh "$tty" -S "$link" -o BatchMode=yes -o ServerAliveInterval=30 -- "$target" "bash -c 'data=\$(printf %s \"\$1\" | base64 -d) || exit 1; shift; exec bash /dev/fd/3 \"\$@\" 3<<<\"\$data\"' setup $payload ${opts[*]} --worker-$action ${mask:-0}"
@@ -814,17 +1345,18 @@ read_inventory() {
   printf 'Scanning %s…\n' "$location" >&2
   result=$(execute scan) || die 'Inventory failed'
   result=${result##*$'\n'}
-  [[ $result =~ ^US5[[:space:]]([0123]+)[[:space:]]([01])[[:space:]]([01])$ ]] || die 'Unexpected inventory response'
-  states=${BASH_REMATCH[1]}; no_npm=${BASH_REMATCH[2]}; invalid_src=${BASH_REMATCH[3]}
+  [[ $result =~ ^US5[[:space:]]([0123]+)[[:space:]]([01])[[:space:]]([01])[[:space:]]([0123]+)$ ]] || die 'Unexpected inventory response'
+  states=${BASH_REMATCH[1]}; no_npm=${BASH_REMATCH[2]}; invalid_src=${BASH_REMATCH[3]}; removal=${BASH_REMATCH[4]}
+  [[ ${#removal} == ${#titles[@]} ]] || die "Removal catalog mismatch"
   [[ ${#states} == ${#titles[@]} ]] || die 'Catalog mismatch'
   installed=0; protected=0; remaining=0
   for i in "${!titles[@]}"; do
     rc=${states:i:1}
-    picked[i]=0
+    picked[i]=0; installs[i]=0; removals[i]=0
     case $rc in
       0) ((installed+=1)) ;;
       3) ((protected+=1)) ;;
-      *) picked[i]=1; ((remaining+=1)) ;;
+      *) ((remaining+=1)) ;;
     esac
   done
   return 0
@@ -834,6 +1366,7 @@ report() {
   printf 'Ubuntu Setup  /  Ubuntu 24.04 amd64  /  %s\n' "$location"
   for i in "${!titles[@]}"; do
     if [[ ${groups[i]} != "$last" ]]; then last=${groups[i]}; printf '\n%s\n' "$last"; fi
+    if [[ ${removal:i:1} == 2 ]]; then printf '  %-11s %s\n' Leftovers "${titles[i]}"; continue; fi
     printf '  %-11s %s\n' "${names[${states:i:1}]}" "${titles[i]}"
   done
   printf '\n%d installed   %d missing or partial   %d protected\n' "$installed" "$remaining" "$protected"
@@ -860,7 +1393,23 @@ palette() {
     if [[ ! ${headings[$group]+x} ]]; then headings[$group]=$(paint '#FAB387' "${group^^}" "$peach"); fi
   done
 }
-selectable() { [[ ${states:$1:1} == [12] ]]; }
+uninstall=0
+declare -a installs removals visible
+selectable() {
+  if ((uninstall)); then [[ ${removal:$1:1} == [12] ]]; else [[ ${states:$1:1} == [12] ]]; fi
+}
+view_rows() {
+  local i
+  visible=()
+  for i in "${!titles[@]}"; do
+    if ((!uninstall)) || [[ ${removal:i:1} != 0 ]]; then visible+=("$i"); fi
+  done
+  cursor=0; top=0
+  for i in "${!visible[@]}"; do
+    if selectable "${visible[i]}"; then cursor=$i; break; fi
+  done
+  if ((cursor>6)); then top=$((cursor-3)); fi
+}
 selected() { [[ -n ${index[$1]+x} && ${picked[${index[$1]}]} == 1 ]]; }
 count_selection() {
   count=0; mask=''
@@ -870,15 +1419,6 @@ count_selection() {
 all_rows() {
   local i
   for i in "${!titles[@]}"; do if selectable "$i"; then picked[i]=$1; fi; done
-}
-move_cursor() {
-  local next=$((cursor+$1))
-  while ((next>=0 && next<${#titles[@]})); do
-    if selectable "$next" || ((remaining==0)); then cursor=$next; return; fi
-    ((next+=$1))
-  done
-  # Allow scrolling past long runs of completed items at either edge.
-  if ((cursor+$1>=0 && cursor+$1<${#titles[@]})); then ((cursor+=$1)); fi
 }
 key_read() {
   local c='' suffix='' part=''
@@ -893,6 +1433,7 @@ key_read() {
         [[ $part == [a-zA-Z~] || ${#suffix} -gt 8 ]] && break
       done
       case $suffix in A) key=up;; B) key=down;; H|1~) key=home;; F|4~) key=end;; 5~) key=pgup;; 6~) key=pgdown;; esac ;;
+    $'\t') key=tab ;;
     '') key=enter ;;
     ' ') key=space ;;
     *) key=${c,,} ;;
@@ -900,6 +1441,7 @@ key_read() {
 }
 # Calculate the visible list with a category heading even in the middle of a group.
 draw() {
+  local j modebar red=$'\033[38;2;243;139;168m'
   local rows cols cap i used last group mark fg label here line flag body='' start endpos
   local warn='' hint='' help='' info='' short=''
   read -r rows cols < <(stty size <&7)
@@ -913,33 +1455,43 @@ draw() {
   count_selection
   cap=$((rows-10))
   if ((cursor<top)); then top=$cursor; fi
-  while :; do
+  endpos=0
+  while ((${#visible[@]})); do
     used=0; last=''; endpos=$top
-    for ((i=top;i<${#titles[@]};i++)); do
+    for ((j=top;j<${#visible[@]};j++)); do
+      i=${visible[j]}
       group=${groups[i]}
       if [[ $group != "$last" ]]; then ((used+=1)); last=$group; fi
       ((used+=1))
       ((used>cap)) && break
-      endpos=$((i+1))
+      endpos=$((j+1))
     done
     ((cursor<endpos)) && break
     ((top+=1))
   done
   last=''; used=0
-  for ((i=top;i<endpos;i++)); do
+  for ((j=top;j<endpos;j++)); do
+    i=${visible[j]}
     group=${groups[i]}
     if [[ $group != "$last" ]]; then
       body+="  ${headings[$group]}$reset"$'\033[K\n'
       last=$group; ((used+=1))
     fi
     here=' '; flag=''; label=${titles[i]}
+    if ((uninstall)); then
+      if [[ ${removal:i:1} == 3 ]]; then mark='–'; fg=$muted; label+=' · protected'
+      elif ((picked[i])); then mark='☒'; fg=$red
+      else mark='☐'; fg=$muted; fi
+      if [[ ${removal:i:1} == 2 ]]; then label+=' · leftovers'; fi
+    else
     case ${states:i:1} in
       0) mark='✓'; fg=$green ;;
       3) mark='–'; fg=$muted; label+=' · protected' ;;
       *) if ((picked[i])); then mark='☒'; fg=$lavender; else mark='☐'; fg=$muted; fi
          [[ ${states:i:1} == 2 ]] && label+=' · partial' ;;
     esac
-    if ((cursor==i)); then here='❯'; flag=$focus; fi
+    fi
+    if ((cursor==j)); then here='❯'; flag=$focus; fi
     printf -v line ' %s%s%s %s%s %s%-*.*s%s' "$flag" "$mauve" "$here" "$fg" "$mark" "$fg" "$((cols-8))" "$((cols-8))" "$label" "$reset"
     body+="$line"$'\033[K\n'; ((used+=1))
   done
@@ -957,23 +1509,29 @@ draw() {
     info='Enter Review   Esc Exit   Home / End Jump'
     if ((remaining==0)); then help='Nothing to install. Esc to exit.'; fi
   fi
+  modebar="$lavender[ Install ]$muted   Uninstall"
+  if ((uninstall)); then
+    modebar="$muted Install   $red[ Uninstall ]"
+    warn='No Select All. Review before deleting.'
+    hint='Clean by default · Space in preview to keep data'
+    help='↑↓ Move   Space Toggle   D Clear'
+    info='Tab Install   Enter Review   Esc Exit'
+    if (( ! ${#visible[@]} )); then warn='No removable apps detected.'; fi
+  elif ((!confirm)); then info='Tab Uninstall   Enter Review   Esc Exit'; fi
   [[ -n $notice ]] && info=$notice
   short="Ubuntu 24.04 · amd64 · $location"
   local out
-  printf -v out '\033[H  %s%s  %sv5.1%s\033[K\n  %s%.*s%s\033[K\n\033[K\n%s\033[K\n  %s%d installed  %s%d selected  %s%d/%d%s\033[K\n  %s%.*s%s\033[K\n  %s%.*s%s\033[K\n  %s%.*s%s\033[K\n  %s%.*s%s\033[J' \
-    "$banner" "$reset" "$muted" "$reset" "$muted" "$((cols-3))" "$short" "$reset" "$body" \
-    "$green" "$installed" "$lavender" "$count" "$muted" "$((cursor+1))" "${#titles[@]}" "$reset" \
+  printf -v out '\033[H  %s%s  %sv5.2%s\033[K\n  %s%.*s%s\033[K\n  %s%s\033[K\n%s\033[K\n  %s%d installed  %s%d selected  %s%d/%d%s\033[K\n  %s%.*s%s\033[K\n  %s%.*s%s\033[K\n  %s%.*s%s\033[K\n  %s%.*s%s\033[J' \
+    "$banner" "$reset" "$muted" "$reset" "$muted" "$((cols-3))" "$short" "$reset" "$modebar" "$reset" "$body" \
+    "$green" "$installed" "$lavender" "$count" "$muted" "$((${#visible[@]} ? cursor+1 : 0))" "${#visible[@]}" "$reset" \
     "$peach" "$((cols-3))" "$warn" "$reset" "$peach" "$((cols-3))" "$hint" "$reset" \
     "$text" "$((cols-3))" "$help" "$reset" "$muted" "$((cols-3))" "$info" "$reset"
   printf '%s' "$out"
 }
 checklist() {
   local cursor=0 top=0 confirm=0 key='' notice='' small=0 count=0
-  # Show the first pending item immediately, even on a nearly complete machine.
-  if ((remaining)); then
-    while ! selectable "$cursor"; do ((cursor+=1)); done
-    if ((cursor>6)); then top=$((cursor-3)); fi
-  fi
+  local last_i=0 last_r=0 result=0 idx
+  view_rows
   exec 7<>/dev/tty || return 1
   tty_state=$(stty -g <&7) || return 1
   active=1
@@ -992,17 +1550,47 @@ checklist() {
     fi
     case $key in
       esc|q) return 1 ;;
-      up) move_cursor -1 ;;
-      down) move_cursor 1 ;;
+      tab)
+        if ((uninstall)); then
+          removals=("${picked[@]}"); picked=("${installs[@]}"); last_r=$cursor
+          uninstall=0; view_rows; cursor=$last_i
+        else
+          installs=("${picked[@]}"); picked=("${removals[@]}"); last_i=$cursor
+          uninstall=1; view_rows; cursor=$last_r
+        fi
+        top=0 ;;
+      up) ((cursor>0)) && ((cursor-=1)) ;;
+      down) ((cursor+1<${#visible[@]})) && ((cursor+=1)) ;;
       home) cursor=0 ;;
-      end) cursor=$((${#titles[@]}-1)) ;;
-      pgup) cursor=$((cursor-8)); ((cursor<0)) && cursor=0 ;;
-      pgdown) cursor=$((cursor+8)); ((cursor>=${#titles[@]})) && cursor=$((${#titles[@]}-1)) ;;
-      a) all_rows 1 ;;
+      end) ((${#visible[@]})) && cursor=$((${#visible[@]}-1)) ;;
+      pgup) cursor=$((cursor>8 ? cursor-8 : 0)) ;;
+      pgdown) ((${#visible[@]})) && cursor=$((cursor+8<${#visible[@]} ? cursor+8 : ${#visible[@]}-1)) ;;
+      a) if ((!uninstall)); then all_rows 1; fi ;;
       d) all_rows 0 ;;
-      space) if selectable "$cursor"; then picked[cursor]=$((1-picked[cursor])); else notice='Already installed or protected.'; fi ;;
+      space)
+        ((${#visible[@]})) || continue
+        idx=${visible[cursor]}
+        if selectable "$idx"; then picked[idx]=$((1-picked[idx])); else notice='Already installed or protected.'; fi ;;
       enter)
-        if ((count==0)); then notice='No missing items selected.'; continue; fi
+        if ((count==0)); then notice='Nothing selected.'; continue; fi
+        if ((uninstall)); then
+          trap - WINCH
+          stty "$tty_state" <&7
+          printf '\033[H\033[JPreparing removal preview…'
+          execute remove; result=$?
+          if ((result != 42)); then
+            printf '\nPress Enter to rescan or Esc to exit.'
+            stty -echo -icanon min 1 time 0 <&7
+            key_read
+            if [[ $key == esc || $key == exit ]]; then return 2; fi
+            read_inventory
+            last_i=0; last_r=0; view_rows
+          fi
+          printf '\033[?25l'
+          stty -echo -icanon min 1 time 0 <&7
+          trap 'draw' WINCH
+          continue
+        fi
         if selected pnpm && ((no_npm)) && ! selected node; then notice='Select Node.js first. pnpm needs npm.'; continue; fi
         confirm=1 ;;
     esac
@@ -1022,7 +1610,7 @@ main() {
       --no-zsh) allow_zsh=0 ;;
       --zsh-only|--fonts|--updater-only) scope=$1 ;;
       --fix-path) fix_path=1 ;;
-      --worker-scan|--worker-apply)
+      --worker-scan|--worker-apply|--worker-remove)
         [[ $self == /dev/fd/3 && $# == 2 && ${2:-} =~ ^[01]+$ ]] || die 'Internal switch'
         worker=${1#--worker-}; mask=$2; break ;;
       *) die "Unknown option $1" ;;
@@ -1042,7 +1630,7 @@ main() {
   gum_bin=''
   gum_setup || { gum_bin=''; echo 'Gum unavailable. Using the built-in Bash interface.' >&2; }
   palette
-  if ! checklist; then leave_screen; echo 'Cancelled. No installation started.'; return 0; fi
+  checklist || { leave_screen; return 0; }
   trap - WINCH
   leave_screen
   exec 7>&-
