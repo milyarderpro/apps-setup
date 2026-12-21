@@ -37,7 +37,7 @@ jobs:
     timeout-minutes: 5
     concurrency: publish-apps-setup
     env:
-      VERSION: v5.2.0
+      VERSION: v5.2.1
     steps:
       - uses: actions/checkout@v6
         with:
@@ -52,5 +52,5 @@ jobs:
             echo "Already released. Bump VERSION for new releases."
             exit 0
           fi
-          gh release create "$VERSION" --target "$GITHUB_SHA" --latest --title "Ubuntu Setup $VERSION" --notes "Install and Uninstall now start empty. Use Tab to switch modes. Review the cleanup preview before confirming. Clean mode removes local data and requires DELETE." ubuntu-setup.sh ubuntu-setup.sh.sha256
+          gh release create "$VERSION" --target "$GITHUB_SHA" --latest --title "Ubuntu Setup $VERSION" --notes "Single y/N confirmation for all removals. Clean mode still removes local data by default. Press Space to keep data. Enter cancels at the confirmation prompt." ubuntu-setup.sh ubuntu-setup.sh.sha256
           bash install.sh --help

@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# Ubuntu Setup 5.2 • Ubuntu 24.04 amd64 • Bash 5+
+# Ubuntu Setup 5.2.1 • Ubuntu 24.04 amd64 • Bash 5+
 # Run as the account being configured. No sudo in front of this script.
 set -o pipefail
 usage() {
 cat <<'USAGE'
-Ubuntu Setup 5.2
+Ubuntu Setup 5.2.1
   bash ubuntu-setup.sh [--remote user@host] [--check] [options]
   --check             Print the inventory without Gum, sudo or installation
   --no-docker         Exclude Docker
@@ -17,7 +17,7 @@ Ubuntu Setup 5.2
   --all, --menu       Open the checklist with no items selected
   --help              Show this help
 Tab switches Install / Uninstall. Both start empty. Space toggles. D clears.
-A selects all eligible installs only. Review removal before Y. Clean needs DELETE.
+A selects all eligible installs only. Confirm removal with Y. N, Enter or Esc goes back.
 Esc cancels. No selection removes existing software. Ubuntu 24.04 amd64 only.
 USAGE
 }
@@ -1132,7 +1132,7 @@ def preview(plans):
                 render+=['',f'  {offset+1}–{min(len(lines),offset+cap)} of {len(lines)}   ↑ ↓ scroll',
                          '  '+('☒' if clean else '☐')+' Remove configuration, cache and data',
                          f'  Known user files: ~{total/(1<<20):.1f} MiB',
-                         '  Space toggle   Y confirm   N / Esc back']
+                         f'  Space toggle   Uninstall {len(plans)} selected? [y/N]']
                 write('\033[H\033[J'+'\r\n'.join(render))
                 c=t.read(1)
                 if c==b'\x1b':
@@ -1142,20 +1142,6 @@ def preview(plans):
                 elif c in (b'n',b'N',b'\n',b'\r',b''): return None
                 elif c==b' ': clean=not clean; offset=0
                 elif c in (b'y',b'Y'):
-                    if offset+cap<len(lines):
-                        offset+=cap
-                        continue
-                    if clean:
-                        write('\r\n  Permanent removal. Type DELETE: ')
-                        answer=b''
-                        while True:
-                            b=t.read(1)
-                            if b in (b'',b'\x1b'): return None
-                            if b in (b'\n',b'\r'): break
-                            if b in (b'\x7f',b'\x08'):
-                                if answer: answer=answer[:-1]; write('\b \b')
-                            elif len(answer)<12 and b.isalpha(): answer+=b; t.write(b)
-                        if answer!=b'DELETE': return None
                     return clean
         finally: termios.tcsetattr(fd,termios.TCSANOW,attrs)
 
@@ -1565,7 +1551,7 @@ draw() {
   [[ -n $notice ]] && info=$notice
   short="Ubuntu 24.04 · amd64 · $location"
   local out
-  printf -v out '\033[H  %s%s  %sv5.2%s\033[K\n  %s%.*s%s\033[K\n  %s%s\033[K\n%s\033[K\n  %s%d installed  %s%d selected  %s%d/%d%s\033[K\n  %s%.*s%s\033[K\n  %s%.*s%s\033[K\n  %s%.*s%s\033[K\n  %s%.*s%s\033[J' \
+  printf -v out '\033[H  %s%s  %sv5.2.1%s\033[K\n  %s%.*s%s\033[K\n  %s%s\033[K\n%s\033[K\n  %s%d installed  %s%d selected  %s%d/%d%s\033[K\n  %s%.*s%s\033[K\n  %s%.*s%s\033[K\n  %s%.*s%s\033[K\n  %s%.*s%s\033[J' \
     "$banner" "$reset" "$muted" "$reset" "$muted" "$((cols-3))" "$short" "$reset" "$modebar" "$reset" "$body" \
     "$green" "$installed" "$lavender" "$count" "$muted" "$((${#visible[@]} ? cursor+1 : 0))" "${#visible[@]}" "$reset" \
     "$peach" "$((cols-3))" "$warn" "$reset" "$peach" "$((cols-3))" "$hint" "$reset" \

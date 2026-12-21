@@ -1,4 +1,4 @@
-# Apps Setup · Ubuntu 5.2
+# Apps Setup · Ubuntu 5.2.1
 
 A single-file Bash installer and uninstaller for Ubuntu 24.04 LTS on amd64. Use the same keyboard checklist on a workstation or over SSH. The seven categories cover system utilities, terminal tools, shell and appearance, development, containers and AI, browsers, and desktop utilities.
 
@@ -53,7 +53,7 @@ Enter shows a confirmation. Only Y installs. N, Enter or Esc returns to the list
 
 Press Tab to see installed applications, protected entries and detected **leftovers**. There is no Select All in this mode. Press Space on each item you want to remove, then Enter to review the exact packages and recognized paths on the target. Scroll the preview with the arrow keys. The size estimate covers known user files, excluding package downloads and system storage.
 
-**Clean removal starts enabled.** This may permanently delete local profiles, credentials, conversations, browser data, caches, shell history or Docker volumes. Back up anything important and stop the applications first. Press Space in the preview to retain data. This skips leftover-only entries and removes packages without requesting a purge. Package managers can still change their own files or create snapshots. N, Enter or Esc returns to your selection. Y advances to the last page and confirms there. Clean removal additionally requires typing uppercase `DELETE` and pressing Enter. Press Enter after results to scan again.
+**Clean removal starts enabled.** This may permanently delete local profiles, credentials, conversations, browser data, caches, shell history or Docker volumes. Back up anything important and stop the applications first. Press Space in the preview to retain data. This skips leftover-only entries and removes packages without requesting a purge. Package managers can still change their own files or create snapshots. N, Enter or Esc returns to your selection. **Y confirms the entire selection immediately**, including items below the visible preview. Scroll to review them first. Press Enter after results to scan again.
 
 ### Scope and limits
 
