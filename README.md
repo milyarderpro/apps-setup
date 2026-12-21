@@ -1,0 +1,94 @@
+# Apps Setup · Ubuntu 5.1
+
+A single Bash installer for Ubuntu 24.04 LTS on amd64. Use the same keyboard checklist on a workstation or over SSH. The seven categories cover system utilities, terminal tools, shell and appearance, development, containers and AI, browsers, and desktop utilities.
+
+## Quick start
+
+Run as your regular user. Review [the launcher](install.sh) and [the installer](ubuntu-setup.sh) before running code from the network.
+
+**Local Ubuntu machine**
+
+```bash
+bash <(curl -fsSL https://raw.githubusercontent.com/milyarderpro/apps-setup/main/install.sh)
+```
+
+**Remote Ubuntu server** — replace `user@host` with your SSH destination.
+
+```bash
+bash <(curl -fsSL https://raw.githubusercontent.com/milyarderpro/apps-setup/main/install.sh) --remote user@host
+```
+
+**Inventory only** — remove `--remote user@host` to inspect the local computer.
+
+```bash
+bash <(curl -fsSL https://raw.githubusercontent.com/milyarderpro/apps-setup/main/install.sh) --remote user@host --check
+```
+
+The launcher uses Bash process substitution to preserve keyboard input. It downloads the [latest public release](https://github.com/milyarderpro/apps-setup/releases/latest) and its SHA-256 checksum, verifies the file and deletes the temporary directory on exit. If the release checksum returns HTTP 404, the launcher falls back to the initial 5.1.0 commit with its pinned checksum. Both release files come from the same repository. The checksum detects mismatches and does not independently authenticate the publisher.
+
+If you prefer to keep a local copy, download `ubuntu-setup.sh` and `ubuntu-setup.sh.sha256` from the same release, then run the following in their directory.
+
+```bash
+sha256sum -c ubuntu-setup.sh.sha256 && bash ubuntu-setup.sh
+```
+
+Use a UTF-8 terminal of at least 46 columns by 13 rows. A larger window shows more categories. The target needs Bash 5, Ubuntu 24.04 amd64 and sudo access for system changes. Remote use needs OpenSSH with connection sharing and a working SSH login. Use an SSH config alias for a custom port, as in `--remote user@my-vps`.
+
+The interface runs on the client. The inventory and installation run on the target. The client reuses an installed [Gum](https://github.com/charmbracelet/gum) or tries to fetch the [0.17.0 Linux x86_64 release](https://github.com/charmbracelet/gum/releases/tag/v0.17.0) into a private temporary directory, verifying a pinned SHA-256 digest before extraction. Bash draws the interactive checklist with Gum-styled headings. If Gum is unavailable, built-in terminal styling takes over. The client removes its temporary files on normal exit. The text-only check skips Gum and does not install packages or request sudo.
+
+## Choose what to install
+
+- **✓** Installed. These rows are locked.
+- **☒** Selected. Missing and partial items start selected, including desktop software on servers.
+- **☐** Excluded. Existing software stays in place.
+- **–** Protected. Review an existing setup manually, such as a custom Zsh profile or conflicting Docker packages.
+
+Move with the arrow keys, Home, End, Page Up or Page Down. Space toggles one item. **A** selects all eligible items. **D** clears the selection. On a headless VPS, press **D** and choose only the tools you need.
+
+Press Enter to review the selected count. Only **Y** starts installation. N, Enter or Esc at the prompt returns to your selection. Esc at the list exits. Ctrl+C interrupts the current run. Completed changes are retained.
+
+## Before confirming
+
+- Selected tools can require other packages. Zsh needs Git, Python, Fzf and font tools. The pnpm installer needs npm. If npm is missing, also select Node.js.
+- The Zsh bundle installs Oh My Zsh, Powerlevel10k, MesloLGS NF, zsh-z, fzf-tab, autosuggestions and syntax highlighting. It changes the login shell to Zsh. Unknown custom profiles are protected. Managed profile changes are backed up. Use `--fonts` locally if your SSH terminal needs the fonts.
+- Docker CE includes Compose and Buildx and starts at boot. **The docker group grants root-level access to the account and its agents.** Use `--no-docker-group` to skip granting access. This option preserves existing memberships. Sign in again to activate new permissions.
+- Ghostty uses a classic Snap. Its default theme is written only when the config is absent. Chrome and 1Browser use vendor packages. When detected during APT setup, a known erroneous 1Browser source pointing to Google's Chrome repository is moved to a disabled file. Review 1Browser updates separately.
+- NVM, uv and Hermes use upstream installers. Review their sources before deploying. Hermes runs its noninteractive installer. Model credentials, GitHub login and Telegram setup remain manual.
+- The installer does not perform a full system upgrade, remove deselected applications, create a Projects folder or reboot. Third-party package installers and dependencies can make their own changes.
+
+## Coding agents
+
+Select **OpenCode CLI** and **Claude Code CLI** independently under **Containers & AI**. For just these two, press **D**, select the missing tools with **Space**, then press **Enter** and **Y**. Already installed tools are skipped. A conflicting non-executable launcher is marked protected. The script leaves it in place for manual inspection.
+
+- [OpenCode](https://opencode.ai/docs/) uses its standalone v2 installer with `--no-modify-path`. A new installation gets a symlink under `~/.local/bin` pointing to `~/.opencode/bin/opencode`.
+- [Claude Code](https://code.claude.com/docs/en/setup) uses the native installer and its `~/.local/bin/claude` launcher.
+
+The installers run as the target user. No Node.js setup is required for these two entries. New installations are checked with `--version` before being reported as successful. The check-only inventory detects executables without launching the agents. Start a new terminal and run `opencode --version` or `claude --version`. Login and provider configuration are separate. If you maintain a custom shell profile, make sure it includes `~/.local/bin` in PATH.
+
+## Options
+
+Run `bash ubuntu-setup.sh --help` for all switches. Combine these with `--remote user@host` as needed.
+
+- `--check` prints detected status. It does not test every application's runtime or credentials.
+- `--no-docker`, `--no-docker-group` and `--no-zsh` limit system changes.
+- `--zsh-only`, `--fonts` and `--updater-only` select a single maintenance scope. Choose one.
+- `--fix-path` offers a separate login shell repair when needed. Inspect your profile before selecting it.
+- `--menu` and `--all` open the checklist. Neither bypasses confirmation.
+
+Progress and verification run per item. The target prints its log path under `~/.local/state/ubuntu-setup/` or the configured XDG state directory. Review logs for sensitive information before sharing. A failed item does not prevent independent items from running. Correct errors and rerun the inventory. A nonzero exit signals a failure or interruption.
+
+## Add an application
+
+Edit `catalog()` in the script. Put one line under the relevant category. The first package name doubles as the unique identifier.
+
+```bash
+add_app 'Example tool' example-package
+```
+
+Add more APT names on the same line for a bundle. The installer will request only missing components. For a custom source, define two functions and register them.
+
+```bash
+add_custom example 'Example' check_example install_example 'curl ca-certificates'
+```
+
+The check receives the row index and must not change the system. Return 0 for installed, 1 for missing, 2 for partial or 3 for protected. The installer receives the same index and should return zero on success. It runs after missing APT dependencies are installed. The check runs again for verification. Define functions before the final call to main. Validate edits with `bash -n ubuntu-setup.sh`, then test on a disposable Ubuntu machine before deployment.
