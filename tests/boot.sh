@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Disposable GitHub-hosted Ubuntu VM only. Never launch a real router in CI.
-set -eo pipefail
+set -Eeo pipefail
 [[ ${GITHUB_ACTIONS:-} == true && ${RUNNER_ENVIRONMENT:-} == github-hosted ]] || exit 2
 account=appsbootfixture
 sudo useradd -m -s /bin/bash "$account"
@@ -12,7 +12,7 @@ sudo install -m644 ubuntu-setup.sh "$home/setup.sh"
 sudo loginctl enable-linger "$account"
 sudo systemctl start "user@$uid.service"
 as_user() {
-  sudo -Hu "$account" env XDG_RUNTIME_DIR="/run/user/$uid" DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$uid/bus" bash -e
+  sudo -Hu "$account" env XDG_RUNTIME_DIR="/run/user/$uid" DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$uid/bus" bash -e || { sudo journalctl -b "_UID=$uid" --no-pager -n 40; return 1; }
 }
 as_user <<'SETUP'
 source "$HOME/setup.sh"
@@ -20,9 +20,19 @@ cd "$HOME"
 export PATH="$HOME/.local/bin:$PATH"
 mkdir -p "$HOME/.local/bin" "$HOME/.local/lib/node_modules/9router"
 cat > "$HOME/.local/lib/node_modules/9router/cli.js" <<'STUB'
-#!/bin/bash
-[[ $* == '--tray --skip-update --no-browser --host 127.0.0.1 --port 20128' ]] || exit 1
-exec /usr/bin/python3 -m http.server 20128 --bind 127.0.0.1 --directory "$HOME/.local/bin"
+#!/usr/bin/python3
+import socket, sys
+print(sys.argv,flush=True)
+assert sys.argv[1:] == ['--tray','--skip-update','--no-browser','--host','127.0.0.1','--port','20128']
+with socket.socket() as sock:
+    sock.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1)
+    sock.bind(('127.0.0.1',20128))
+    sock.listen()
+    while True:
+        conn,_=sock.accept()
+        with conn:
+            if conn.recv(4096):
+                conn.sendall(b'HTTP/1.0 200 OK\r\nContent-Length: 2\r\n\r\nOK')
 STUB
 chmod +x "$HOME/.local/lib/node_modules/9router/cli.js"
 ln -s ../lib/node_modules/9router/cli.js "$HOME/.local/bin/9router"
