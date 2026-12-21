@@ -103,3 +103,39 @@ exec bash -c "${!#}"''')
     assert f.exists()
     print('Nested project protected')
 
+
+# Exercise npm removal offline with a disposable prefix, without starting any server.
+if shutil.which('npm'):
+    with tempfile.TemporaryDirectory() as tmp:
+        home=Path(tmp).resolve()
+        prefix=home/'.local'
+        link=prefix/'bin/9router'
+        pkg=prefix/'lib/node_modules/9router'
+        data=home/'.9router/db/data.sqlite'
+        data.parent.mkdir(parents=True)
+        data.write_text('fixture')
+        env=dict(os.environ,HOME=str(home),PATH=str(link.parent)+':'+os.environ['PATH'],
+                 npm_config_offline='true',npm_config_ignore_scripts='true')
+        script=home/'test.sh'
+        script.write_text(base.replace('HOME!=Path(ACCOUNT.pw_dir)','HOME!=Path('+repr(str(home))+')'))
+        for keep in (True,False):
+            pkg.mkdir(parents=True,exist_ok=True)
+            (pkg/'package.json').write_text(json.dumps(dict(name='9router',version='1.0.0',bin={'9router':'cli.js'})))
+            (pkg/'cli.js').write_text('#!/bin/sh\nexit 1\n')
+            (pkg/'cli.js').chmod(0o755)
+            link.parent.mkdir(parents=True,exist_ok=True)
+            link.symlink_to(pkg/'cli.js')
+            cmd='source "$HOME/test.sh"; catalog; check_9router || exit 1; ids=(9router); titles=(9Router); installers=(install_9router); bundles=(""); manage remove 1'
+            c=pexpect.spawn('/bin/bash',['-c',cmd],env=env,encoding='utf-8',timeout=30,dimensions=(40,100))
+            c.expect_exact('9Router  /  npm')
+            c.expect_exact('~/.9router')
+            c.expect_exact('[y/N]')
+            if keep:
+                c.send(' ')
+                c.expect_exact('☐ Remove configuration')
+                c.expect_exact('[y/N]')
+            c.send('y')
+            c.expect_exact('1 removed')
+            c.expect(pexpect.EOF)
+            assert not link.is_symlink() and not pkg.exists() and data.exists()==keep
+        print('9Router npm uninstall, keep and clean OK')

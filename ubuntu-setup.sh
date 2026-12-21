@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# Ubuntu Setup 5.3.0 • Ubuntu 24.04 amd64 • Bash 5+
+# Ubuntu Setup 5.4.0 • Ubuntu 24.04 amd64 • Bash 5+
 # Run as the account being configured. No sudo in front of this script.
 set -o pipefail
 usage() {
 cat <<'USAGE'
-Ubuntu Setup 5.3.0
+Ubuntu Setup 5.4.0
   bash ubuntu-setup.sh [--remote user@host] [--check] [options]
   --check             Print the inventory without Gum, sudo or installation
   --no-docker         Exclude Docker
@@ -91,6 +91,7 @@ catalog() {
   add_custom hermes 'Hermes Agent CLI' check_hermes hermes_install 'git curl ca-certificates'
   add_custom opencode 'OpenCode CLI' check_opencode install_opencode 'curl ca-certificates tar gzip'
   add_custom claude 'Claude Code CLI' check_claude install_claude 'curl ca-certificates'
+  add_custom 9router '9Router' check_9router install_9router
 
   category 'Web Browsers'
   add_custom chrome 'Google Chrome' check_chrome install_chrome 'curl ca-certificates'
@@ -150,6 +151,16 @@ check_uv() { has uv; }
 check_pnpm() { has pnpm; }
 check_hermes() { has hermes; }
 # Use the official standalone installers under the target user. Never start login.
+check_9router() {
+  type -P 9router >/dev/null && return 0
+  if [[ -e $HOME/.local/bin/9router || -L $HOME/.local/bin/9router ]]; then return 3; fi
+  return 1
+}
+install_9router() {
+  if ! has npm || ! has node; then echo '9Router needs Node.js and npm.'; return 1; fi
+  npm install --global --prefix "$HOME/.local" --engine-strict --no-audit --no-fund 9router@latest &&
+    [[ -x $HOME/.local/bin/9router ]] && check_9router
+}
 check_opencode() {
   type -P opencode >/dev/null && return 0
   if [[ -e $HOME/.local/bin/opencode || -L $HOME/.local/bin/opencode ]]; then return 3; fi
@@ -712,6 +723,7 @@ def exists(rel):
 
 # Each entry is a literal path relative to this account. No expansion, globs or sudo.
 DATA={
+ '9router':'.9router',
  'git':'.cache/git', 'wget':'.wget-hsts .wgetrc', 'curl':'.curlrc .config/curl',
  'nano':'.nanorc .config/nano .local/share/nano', 'tmux':'.tmux.conf .config/tmux',
  'htop':'.config/htop', 'btop':'.config/btop', 'ripgrep':'.ripgreprc',
@@ -729,8 +741,8 @@ DATA={
  'hermes':'.hermes .cache/hermes .config/hermes',
  'docker':'.docker', 'node':'.nvm/.cache', 'zsh':'.zcompdump .zsh_history .cache/p10k-instant-prompt',
 }
-NPM={'claude':('@anthropic-ai/claude-code',),'opencode':('@opencode/cli','opencode-ai'),'pnpm':('pnpm','@pnpm/exe')}
-BINS={'roxy':'roxybrowser','claude':'claude','opencode':'opencode','node':'node','pnpm':'pnpm','hermes':'hermes','uv':'uv','ghostty':'ghostty','chrome':'google-chrome','one':'1browser'}
+NPM={'9router':('9router',),'claude':('@anthropic-ai/claude-code',),'opencode':('@opencode/cli','opencode-ai'),'pnpm':('pnpm','@pnpm/exe')}
+BINS={'9router':'9router','roxy':'roxybrowser','claude':'claude','opencode':'opencode','node':'node','pnpm':'pnpm','hermes':'hermes','uv':'uv','ghostty':'ghostty','chrome':'google-chrome','one':'1browser'}
 APT={'roxy':['roxybrowser','roxy-browser'],'chrome':['google-chrome-stable'], 'one':'onebrowser-browser onebrowser 1browser 1browser-browser onebrowser-browser-stable 1browser-stable'.split(),
      'docker':'docker-ce docker-ce-cli docker-buildx-plugin docker-compose-plugin docker-ce-rootless-extras docker.io docker-compose-v2'.split(),
      'zsh':['zsh'],'ghostty':['ghostty'],'node':['nodejs','npm'],'uv':['uv'],'pnpm':['pnpm']}
@@ -963,6 +975,10 @@ def snapshot(row,scope):
     binary=shutil.which(BINS.get(key,key))
     versions={q:DB[q][1] for q in set(p.packages+deps) if installed(q)}
     version=versions.get(key,'')
+    if key=='9router' and binary and p.method=='npm':
+        try:
+            version=json.loads((Path(binary).resolve().parent/'package.json').read_text()).get('version','')
+        except (OSError,ValueError): pass
     if not version and binary and key in ('opencode','claude','uv','node','pnpm','hermes','ghostty'):
         try:
             output=subprocess.run([binary,'--version'],capture_output=True,text=True,timeout=6,stdin=subprocess.DEVNULL).stdout
@@ -1043,6 +1059,8 @@ def one_plan(p,clean):
         raise Refuse('Managed Zsh still uses this tool')
     if p.key=='pnpm' and any((HOME/'.local/share/pnpm/global').glob('*/node_modules/*')):
         raise Refuse('Other global pnpm tools detected')
+    if p.key=='node' and shutil.which('9router'):
+        raise Refuse('Remove 9Router before Node')
     if p.key=='node' and shutil.which('pnpm'):
         raise Refuse('Review or remove pnpm before Node')
     if p.key=='zsh' and p.packages:
@@ -1233,7 +1251,7 @@ run_item() {
   ensure_apt "${deps[@]}" || return 1
   "${installers[i]}" "$i" || return 1
   case ${installers[i]} in
-    install_uv|install_pnpm|hermes_install|install_opencode|install_claude) shell_paths 1 0 || return 1 ;;
+    install_uv|install_pnpm|hermes_install|install_opencode|install_claude|install_9router) shell_paths 1 0 || return 1 ;;
   esac
   hash -r
   probe "$i"
@@ -1329,7 +1347,7 @@ target_main() {
     manage remove "$mask"
   else
     check=0
-    if [[ ${index[node]+x} && ${mask:${index[node]}:1} == 1 ]] || [[ ${index[pnpm]+x} && ${mask:${index[pnpm]}:1} == 1 ]]; then load_nvm || :; fi
+    if [[ ${index[node]+x} && ${mask:${index[node]}:1} == 1 ]] || [[ ${index[pnpm]+x} && ${mask:${index[pnpm]}:1} == 1 ]] || [[ ${index[9router]+x} && ${mask:${index[9router]}:1} == 1 ]]; then load_nvm || :; fi
     apply
   fi
 }
@@ -1564,7 +1582,7 @@ draw() {
   [[ -n $notice ]] && info=$notice
   short="Ubuntu 24.04 · amd64 · $location"
   local out
-  printf -v out '\033[H  %s%s  %sv5.3.0%s\033[K\n  %s%.*s%s\033[K\n  %s%s\033[K\n%s\033[K\n  %s%d installed  %s%d selected  %s%d/%d%s\033[K\n  %s%.*s%s\033[K\n  %s%.*s%s\033[K\n  %s%.*s%s\033[K\n  %s%.*s%s\033[J' \
+  printf -v out '\033[H  %s%s  %sv5.4.0%s\033[K\n  %s%.*s%s\033[K\n  %s%s\033[K\n%s\033[K\n  %s%d installed  %s%d selected  %s%d/%d%s\033[K\n  %s%.*s%s\033[K\n  %s%.*s%s\033[K\n  %s%.*s%s\033[K\n  %s%.*s%s\033[J' \
     "$banner" "$reset" "$muted" "$reset" "$muted" "$((cols-3))" "$short" "$reset" "$modebar" "$reset" "$body" \
     "$green" "$installed" "$lavender" "$count" "$muted" "$((${#visible[@]} ? cursor+1 : 0))" "${#visible[@]}" "$reset" \
     "$peach" "$((cols-3))" "$warn" "$reset" "$peach" "$((cols-3))" "$hint" "$reset" \
@@ -1634,6 +1652,7 @@ checklist() {
           trap 'draw' WINCH
           continue
         fi
+        if selected 9router && ((no_npm)) && ! selected node; then notice='Select Node.js first. 9Router needs npm.'; continue; fi
         if selected pnpm && ((no_npm)) && ! selected node; then notice='Select Node.js first. pnpm needs npm.'; continue; fi
         confirm=1 ;;
     esac

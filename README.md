@@ -1,4 +1,4 @@
-# Apps Setup · Ubuntu 5.3.0
+# Apps Setup · Ubuntu 5.4.0
 
 A single-file Bash installer and uninstaller for Ubuntu 24.04 LTS on amd64. Use the same keyboard checklist on a workstation or over SSH. The seven categories cover system utilities, terminal tools, shell and appearance, development, containers and AI, browsers, and desktop utilities.
 
@@ -66,9 +66,10 @@ Press Tab to see installed applications, protected entries and detected **leftov
 
 ## Before confirming
 
-- Selected tools can require other packages. Zsh needs Git, Python, Fzf and font tools. The pnpm installer needs npm. If npm is missing, also select Node.js.
+- Selected tools can require other packages. Zsh needs Git, Python, Fzf and font tools. Both pnpm and 9Router need npm. If npm is missing, also select Node.js.
 - The Zsh bundle installs Oh My Zsh, Powerlevel10k, MesloLGS NF, zsh-z, fzf-tab, autosuggestions and syntax highlighting. It changes the login shell to Zsh. Unknown custom profiles are protected. Managed profile changes are backed up. Use `--fonts` locally if your SSH terminal needs the fonts.
 - Docker CE includes Compose and Buildx and starts at boot. **The docker group grants root-level access to the account and its agents.** Use `--no-docker-group` to skip granting access. This option preserves existing memberships. Sign in again to activate new permissions.
+- [9Router](https://github.com/decolua/9router) is under **Containers & AI**. It installs via npm in `~/.local` using the package’s Node.js version requirements. Start it with `9router` in a new terminal. Setup does not start a server. Stop 9Router before removing it. Clean removal deletes `~/.9router`, including the database, provider credentials and local runtime. Press **Space** in the removal preview to keep them.
 - RoxyBrowser uses the vendor’s latest Linux amd64 download. If the server refuses the download, you can supply an official package explicitly for a local run with `ROXYBROWSER_DEB="$HOME/Downloads/your-file.deb" bash install.sh`. Replace the filename with the trusted download. Package name and architecture checks do not authenticate a file. Clean removal targets only directories named `RoxyBrowser` or `roxybrowser` under `~/.config`, `~/.cache`, `~/.local/share` and `~/.local/state`. Custom profile locations and cloud data remain untouched.
 - Ghostty uses a classic Snap. Its default theme is written only when the config is absent. Chrome, 1Browser and [RoxyBrowser](https://roxybrowser.com/download) use vendor packages. When detected during APT setup, a known erroneous 1Browser source pointing to Google's Chrome repository is moved to a disabled file. Review 1Browser updates separately.
 - NVM, uv and Hermes use upstream installers. Review their sources before deploying. Hermes runs its noninteractive installer. Model credentials, GitHub login and Telegram setup remain manual.

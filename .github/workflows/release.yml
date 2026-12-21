@@ -22,6 +22,7 @@ jobs:
           bash ubuntu-setup.sh --check | tee inventory.txt
           grep -F 'Claude Code CLI' inventory.txt
           grep -F 'OpenCode CLI' inventory.txt
+          grep -F '9Router' inventory.txt
           sudo apt-get update -qq
           sudo apt-get install -y python3-pexpect
           /usr/bin/python3 tests/ui.py
@@ -37,7 +38,7 @@ jobs:
     timeout-minutes: 5
     concurrency: publish-apps-setup
     env:
-      VERSION: v5.3.0
+      VERSION: v5.4.0
     steps:
       - uses: actions/checkout@v6
         with:
@@ -52,5 +53,5 @@ jobs:
             echo "Already released. Bump VERSION for new releases."
             exit 0
           fi
-          gh release create "$VERSION" --target "$GITHUB_SHA" --latest --title "Ubuntu Setup $VERSION" --notes "Adds RoxyBrowser to Web Browsers with install, detection, and uninstall. Press Space in the removal preview to keep local data." ubuntu-setup.sh ubuntu-setup.sh.sha256
+          gh release create "$VERSION" --target "$GITHUB_SHA" --latest --title "Ubuntu Setup $VERSION" --notes "Adds 9Router to Containers & AI with user-level npm installation, detection, and uninstall. Press Space in the removal preview to keep local data." ubuntu-setup.sh ubuntu-setup.sh.sha256
           bash install.sh --help
