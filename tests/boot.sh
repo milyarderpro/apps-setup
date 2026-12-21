@@ -6,6 +6,7 @@ account=appsbootfixture
 sudo useradd -m -s /bin/bash "$account"
 uid=$(id -u "$account")
 home="/home/$account"
+trap 'sudo journalctl -b "_UID=$uid" --no-pager -n 50 || true; sudo systemctl status "user@$uid.service" --no-pager || true' ERR
 trap 'sudo loginctl disable-linger "$account"; sudo systemctl stop "user@$uid.service"' EXIT
 sudo install -m644 ubuntu-setup.sh "$home/setup.sh"
 sudo loginctl enable-linger "$account"
@@ -15,6 +16,7 @@ as_user() {
 }
 as_user <<'SETUP'
 source "$HOME/setup.sh"
+cd "$HOME"
 export PATH="$HOME/.local/bin:$PATH"
 mkdir -p "$HOME/.local/bin" "$HOME/.local/lib/node_modules/9router"
 cat > "$HOME/.local/lib/node_modules/9router/cli.js" <<'STUB'
@@ -28,7 +30,7 @@ ln -s ../lib/node_modules/9router/cli.js "$HOME/.local/bin/9router"
 npm() { exit 1; }
 node() { exit 1; }
 router_linger
-install_9router
+install_9router || { systemctl --user status apps-setup-9router.service --no-pager; exit 1; }
 check_9router
 systemd-analyze --user verify "$router_unit"
 SETUP
@@ -36,6 +38,7 @@ SETUP
 sudo systemctl restart "user@$uid.service"
 as_user <<'CHECK'
 source "$HOME/setup.sh"
+cd "$HOME"
 for i in {1..30}; do
   if check_9router && curl -fsS http://127.0.0.1:20128/ >/dev/null; then exit 0; fi
   sleep 1
