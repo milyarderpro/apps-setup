@@ -669,14 +669,14 @@ manage() {
 """Local removal engine. Never interpret manifest strings as commands or paths."""
 import os, sys, re, stat, json, time, shutil, subprocess, tempfile, termios, tty, select, pwd
 from pathlib import Path
-from contextlib import contextmanager
+
 from dataclasses import dataclass, field
 
 HOME = Path.home()
 ACCOUNT = pwd.getpwuid(os.getuid())
 STATE = HOME/'.local/state/ubuntu-setup'
 MAN = STATE/'manifests'
-LOG = None
+
 env = dict(os.environ, LC_ALL="C", DEBIAN_FRONTEND="noninteractive")
 class Refuse(Exception): pass
 
@@ -748,7 +748,12 @@ def protect_tree(rel):
     for root,dirs,files in os.walk(p,onerror=fail,followlinks=False):
         name=Path(root).relative_to(HOME).as_posix()
         if '.git' in dirs+files:
-            if name=='.hermes/hermes-agent':
+            if (Path(root)/'.git').is_symlink(): raise Refuse('Linked Git metadata')
+            if name=='.nvm':
+                origin=run('git','-C',root,'remote','get-url','origin').removesuffix('.git')
+                if origin!='https://github.com/nvm-sh/nvm' or run('git','-C',root,'status','--porcelain','--untracked-files=normal'):
+                    raise Refuse('Preserve custom NVM installation')
+            elif name=='.hermes/hermes-agent':
                 if run('git','-C',root,'status','--porcelain','--untracked-files=normal'):
                     raise Refuse('Preserve modified Hermes checkout')
             elif name=='.oh-my-zsh' or name in ZREPOS:
@@ -756,7 +761,7 @@ def protect_tree(rel):
                     raise Refuse('Preserve local Zsh edits')
             else: raise Refuse(f'Project found in {rel}')
             if '.git' in dirs: dirs.remove('.git')
-        if name=='.hermes' and any(d in dirs and os.listdir(Path(root)/d) for d in ['projects','workspace','workspaces']):
+        if name=='.hermes' and any(d in dirs and ((Path(root)/d).is_symlink() or os.listdir(Path(root)/d)) for d in ['projects','workspace','workspaces']):
             raise Refuse('Move Hermes workspaces before cleanup')
 
 def erase(rel):
@@ -861,24 +866,44 @@ def make(key,label,kind,pkgs,scope):
         p.method='NVM'
         p.programs=['.nvm']
     if key=='zsh':
+        if exists('.zshrc') and not (HOME/'.zshrc').is_file(): p.why='Unrecognized profile'; return p
         if exists('.oh-my-zsh/oh-my-zsh.sh') and exists('.zshrc') and not (HOME/'.zshrc').is_symlink() and '# Ubuntu Zsh setup v' in (HOME/'.zshrc').read_text(errors='replace'):
             p.programs=['.oh-my-zsh']
+            if exists('.oh-my-zsh/custom'):
+                custom=safe('.oh-my-zsh/custom')
+                if custom.is_symlink(): p.why='Custom Oh My Zsh directory'
+                elif any(f.name not in ('plugins','themes','example.zsh') for f in custom.iterdir()): p.why='Custom Oh My Zsh files'
+                else:
+                    for folder in ('themes','plugins'):
+                        root=custom/folder
+                        if root.is_symlink() or (root.is_dir() and any(q.name not in ('example','example.zsh-theme') and str(q.relative_to(HOME)) not in ZREPOS for q in root.iterdir())): p.why='Custom theme or plugin'
             p.method='Zsh bundle'
             p.special.append('restore login shell and unlink managed profile')
             if exists('.p10k.zsh') and (HOME/'.oh-my-zsh/custom/themes/powerlevel10k/config/p10k-rainbow.zsh').is_file() and (HOME/'.p10k.zsh').read_bytes()==(HOME/'.oh-my-zsh/custom/themes/powerlevel10k/config/p10k-rainbow.zsh').read_bytes(): p.data.append('.p10k.zsh')
         elif p.packages or exists('.oh-my-zsh'): p.why='Custom shell'
+    if key=='zsh' and p.method=='Zsh bundle':
+        for variant in ('Regular','Italic','Bold','Bold Italic'):
+            font='.local/share/fonts/MesloLGS/MesloLGS NF '+variant+'.ttf'
+            if font in record(key).get('created',[]) and exists(font):
+                st=(HOME/font).lstat()
+                if record(key).get('files',{}).get(font)==[st.st_mtime_ns,st.st_size]:
+                    p.data.append(font)
     if key=='docker' and p.packages:
         p.special.append('stop local Docker service')
         if Path('/var/lib/docker').exists(): p.special.append('/var/lib/docker (clean only, ALL local volumes and images)')
-    if key=='hermes' and exists('.hermes/hermes-agent/hermes'):
+    if key=='hermes' and any(exists('.hermes/hermes-agent/'+f) for f in ('hermes','hermes_cli','hermes_cli.py','venv/bin/hermes','.venv/bin/hermes')):
         p.programs.append('.hermes/hermes-agent')
         p.method='Hermes'
     if key=='hermes' and exists('.config/systemd/user/hermes-gateway.service'):
+        unit=safe('.config/systemd/user/hermes-gateway.service')
+        if unit.is_symlink() or not unit.is_file() or 'hermes' not in unit.read_text(errors='replace'): p.why='Custom gateway'
         p.programs.append('.config/systemd/user/hermes-gateway.service')
         p.special.append('stop user gateway')
     if key in NPM and exe:
         p.manager=manager(key,Path(exe))
-        if p.manager: p.method=p.manager[0]
+        if p.manager:
+            if p.method: p.why='Multiple providers'
+            p.method=p.manager[0]
     if key in ('claude','opencode','uv','pnpm','hermes') and not p.manager and not p.packages:
         launcher='.local/bin/'+key
         if key=='opencode' and exists('.opencode/bin/opencode'):
@@ -898,8 +923,10 @@ def make(key,label,kind,pkgs,scope):
             p.programs.insert(0,launcher)
         if p.programs and not p.method: p.method='Native'
         if exe and not any(Path(exe)==HOME/q or Path(exe).resolve()==(HOME/q).resolve() for q in p.programs): p.why='Unknown provider'
+    if exe and p.method=='APT' and key in BINS and not (Path(exe).parent in (Path('/usr/bin'),Path('/bin')) or key=='one'):
+        p.why='Multiple providers'
     if exe and not p.method and not p.packages: p.why='Unknown provider'
-    for q in p.paths(True):
+    for q in set(p.paths(True)+p.programs):
         try: safe(q)
         except (Refuse,OSError): p.why='Unsafe path'
     return p
@@ -908,6 +935,10 @@ def snapshot(row,scope):
     key,label,kind,deps=row
     p=make(*row,scope)
     files=p.programs+p.data+p.sources
+    if key in KEYS and Path(KEYS[key]).is_file(): files.append(KEYS[key])
+    if key=='zsh':
+        files+=sorted(ZREPOS)+['.local/share/fonts/MesloLGS/MesloLGS NF '+q+'.ttf' for q in ('Regular','Bold','Italic','Bold Italic')]
+    files=[f for f in files if Path(f).is_absolute() or exists(f)]
     for f in ['.bashrc','.zshrc','.p10k.zsh','.config/ghostty/config.ghostty']:
         if exists(f): files.append(f)
     statmap={}
@@ -932,7 +963,7 @@ def manifest(row,scope,previous):
     old=json.loads(previous)
     key=row[0]
     saved=record(key)
-    new.update(installed_at=int(time.time()),previous_shell=saved.get('previous_shell',old['shell']),
+    new.update(previous_services=saved.get('previous_services',old['services']),installed_at=int(time.time()),previous_shell=saved.get('previous_shell',old['shell']),
                preexisting=saved.get('preexisting',list(old['packages'])),
                created=sorted(set(new['files'])-set(old['files'])|set(saved.get('created',[]))),
                modified=[f for f in old['files'] if f in new['files'] and new['files'][f]!=old['files'][f]])
@@ -974,7 +1005,7 @@ def profile(p,apply):
             if pwd.getpwuid(os.getuid()).pw_shell!=shell: raise Refuse('Shell change failed')
         atom(STATE/'backups'/('zshrc-'+str(time.time_ns())),f.read_bytes())
         atom(f,edited.encode())
-    if p.key=='node' and apply:
+    if p.key=='node' and apply and p.method=='NVM':
         for name in ('.bashrc','.zshrc'):
             f=safe(name)
             if not f.is_file() or f.is_symlink(): continue
@@ -993,35 +1024,47 @@ def docker_guard():
 def one_plan(p,clean):
     if p.status() not in ('1','2'): raise Refuse('Protected or no longer installed')
     if p.status()=='2' and not clean: return
+    if p.method=='Snap' and any(1000<=u.pw_uid<65534 and u.pw_uid!=os.getuid() and Path(u.pw_dir).exists() for u in pwd.getpwall()):
+        raise Refuse('Snap may affect other local accounts')
+    if p.key in ('git','fzf') and exists('.oh-my-zsh/oh-my-zsh.sh'):
+        raise Refuse('Managed Zsh still uses this tool')
+    if p.key=='pnpm' and any((HOME/'.local/share/pnpm/global').glob('*/node_modules/*')):
+        raise Refuse('Other global pnpm tools detected')
+    if p.key=='node' and shutil.which('pnpm'):
+        raise Refuse('Review or remove pnpm before Node')
     if p.key=='zsh' and p.packages:
         if any(x.pw_uid!=os.getuid() and x.pw_shell.endswith('/zsh') for x in pwd.getpwall()): raise Refuse('Zsh is another account’s login shell')
     if p.method=='NVM':
-        if not clean: raise Refuse('NVM needs explicit clean removal')
+        if not clean: raise Refuse('NVM combines program and data. Keep mode left it intact.')
         if len(list((HOME/'.nvm/versions/node').glob('v*')))>1: raise Refuse('Multiple Node versions in use')
         for f in (HOME/'.nvm/versions/node').glob('*/lib/node_modules/*'):
             if f.name not in ('npm','corepack'): raise Refuse('Remove global npm tools first')
     if p.key=='hermes' and Path('/etc/systemd/system/hermes-gateway.service').exists(): raise Refuse('System gateway protected')
     names=p.packages+(p.pkgconfig if clean else [])
     apt_plan(names,clean)
-    for rel in p.paths(clean): protect_tree(rel)
+    for rel in set(p.paths(clean)+p.programs): protect_tree(rel)
     profile(p,False)
-    if p.key=='docker' and clean and p.packages: docker_guard()
+    if p.key=='docker' and clean and p.packages:
+        docker_guard()
+        if any(1000<=u.pw_uid<65534 and u.pw_uid!=os.getuid() and Path(u.pw_dir).exists() for u in pwd.getpwall()):
+            raise Refuse('Docker data may be shared with other local accounts')
     if p.key=='docker' and p.packages:
         if run('/usr/bin/sudo','/usr/bin/docker','-H','unix:///var/run/docker.sock','ps','-q'):
             raise Refuse('Stop running containers first')
         run('/usr/bin/sudo','/usr/bin/systemctl','stop','docker.socket','docker.service')
     if p.key=='hermes' and '.config/systemd/user/hermes-gateway.service' in p.programs:
         run('systemctl','--user','disable','--now','hermes-gateway.service')
-    profile(p,True)
+    if p.key=='zsh': profile(p,True)
     if p.manager: run(*p.manager)
     if p.method=='Snap':
         run('/usr/bin/sudo','/usr/bin/snap','remove','ghostty',*(['--purge'] if clean else []))
         if Path('/snap/bin/ghostty').is_symlink(): raise Refuse('Snap still installed')
     apt_remove(names,clean)
+    if p.key=='node': profile(p,True)
     for rel in p.programs:
         if exists(rel): erase(rel)
     if any(exists(q) for q in p.programs): raise Refuse('Launcher still present')
-    if p.manager and shutil.which(p.key): raise Refuse('Another provider remains')
+    if p.key in BINS and shutil.which(BINS[p.key]): raise Refuse('Another provider remains. User data preserved.')
     if p.key=='hermes' and '.config/systemd/user/hermes-gateway.service' in p.programs:
         run('systemctl','--user','daemon-reload')
     if clean:
@@ -1081,6 +1124,7 @@ def preview(plans):
                     for q in p.special:
                         if clean or 'clean only' not in q: lines.append('    '+q)
                     if p.status()=='2' and not clean: lines.append('    Skip (keep data)')
+                lines=[part for line in lines for part in [line[i:i+w-3] for i in range(0,len(line),w-3)]]
                 cap=h-9
                 offset=min(max(0,offset),max(0,len(lines)-cap))
                 render=['  \033[1;38;2;243;139;168mUninstall   /   Review removal\033[0m','']

@@ -1,6 +1,6 @@
-# Apps Setup · Ubuntu 5.1
+# Apps Setup · Ubuntu 5.2
 
-A single Bash installer for Ubuntu 24.04 LTS on amd64. Use the same keyboard checklist on a workstation or over SSH. The seven categories cover system utilities, terminal tools, shell and appearance, development, containers and AI, browsers, and desktop utilities.
+A single-file Bash installer and uninstaller for Ubuntu 24.04 LTS on amd64. Use the same keyboard checklist on a workstation or over SSH. The seven categories cover system utilities, terminal tools, shell and appearance, development, containers and AI, browsers, and desktop utilities.
 
 ## Quick start
 
@@ -24,7 +24,7 @@ bash <(curl -fsSL https://raw.githubusercontent.com/milyarderpro/apps-setup/main
 bash <(curl -fsSL https://raw.githubusercontent.com/milyarderpro/apps-setup/main/install.sh) --remote user@host --check
 ```
 
-The launcher uses Bash process substitution to preserve keyboard input. It downloads the [latest public release](https://github.com/milyarderpro/apps-setup/releases/latest) and its SHA-256 checksum, verifies the file and deletes the temporary directory on exit. If the release checksum returns HTTP 404, the launcher falls back to the initial 5.1.0 commit with its pinned checksum. Both release files come from the same repository. The checksum detects mismatches and does not independently authenticate the publisher.
+The launcher uses Bash process substitution to preserve keyboard input. It downloads the [latest public release](https://github.com/milyarderpro/apps-setup/releases/latest) and its SHA-256 checksum, verifies the file and deletes the temporary directory on exit. A missing or mismatched release stops the launcher. Both release files come from the same repository. The checksum detects mismatches and does not independently authenticate the publisher.
 
 If you prefer to keep a local copy, download `ubuntu-setup.sh` and `ubuntu-setup.sh.sha256` from the same release, then run the following in their directory.
 
@@ -32,20 +32,37 @@ If you prefer to keep a local copy, download `ubuntu-setup.sh` and `ubuntu-setup
 sha256sum -c ubuntu-setup.sh.sha256 && bash ubuntu-setup.sh
 ```
 
-Use a UTF-8 terminal of at least 46 columns by 13 rows. A larger window shows more categories. The target needs Bash 5, Ubuntu 24.04 amd64 and sudo access for system changes. Remote use needs OpenSSH with connection sharing and a working SSH login. Use an SSH config alias for a custom port, as in `--remote user@my-vps`.
+Use a UTF-8 terminal of at least 46 columns by 13 rows. A larger window shows more categories. The target needs Bash 5, system Python 3 for removal and install records, Ubuntu 24.04 amd64 and sudo access for system changes. Remote use needs OpenSSH with connection sharing and a working SSH login. Use an SSH config alias for a custom port, as in `--remote user@my-vps`.
 
 The interface runs on the client. The inventory and installation run on the target. The client reuses an installed [Gum](https://github.com/charmbracelet/gum) or tries to fetch the [0.17.0 Linux x86_64 release](https://github.com/charmbracelet/gum/releases/tag/v0.17.0) into a private temporary directory, verifying a pinned SHA-256 digest before extraction. Bash draws the interactive checklist with Gum-styled headings. If Gum is unavailable, built-in terminal styling takes over. The client removes its temporary files on normal exit. The text-only check skips Gum and does not install packages or request sudo.
 
-## Choose what to install
+## One checklist, two modes
 
-- **✓** Installed. These rows are locked.
-- **☒** Selected. Missing and partial items start selected, including desktop software on servers.
-- **☐** Excluded. Existing software stays in place.
-- **–** Protected. Review an existing setup manually, such as a custom Zsh profile or conflicting Docker packages.
+**Install and Uninstall both start with zero selected items.** Press Tab to switch. Each mode remembers its own selection until you exit or rescan. Use the arrows, Home, End or Page Up/Down to navigate, Space to toggle one item and D to clear the current selection. Enter with nothing selected has no effect. Esc exits.
 
-Move with the arrow keys, Home, End, Page Up or Page Down. Space toggles one item. **A** selects all eligible items. **D** clears the selection. On a headless VPS, press **D** and choose only the tools you need.
+### Install
 
-Press Enter to review the selected count. Only **Y** starts installation. N, Enter or Esc at the prompt returns to your selection. Esc at the list exits. Ctrl+C interrupts the current run. Completed changes are retained.
+- **✓** Installed. The row is locked.
+- **☐** Available or partial. Choose the tools you need.
+- **☒** Selected. **A** selects all eligible installs, including desktop applications and Docker.
+- **–** Protected. Inspect this setup manually.
+
+Enter shows a confirmation. Only Y installs. N, Enter or Esc returns to the list.
+
+### Uninstall
+
+Press Tab to see installed applications, protected entries and detected **leftovers**. There is no Select All in this mode. Press Space on each item you want to remove, then Enter to review the exact packages and recognized paths on the target. Scroll the preview with the arrow keys. The size estimate covers known user files, excluding package downloads and system storage.
+
+**Clean removal starts enabled.** This may permanently delete local profiles, credentials, conversations, browser data, caches, shell history or Docker volumes. Back up anything important and stop the applications first. Press Space in the preview to retain data. This skips leftover-only entries and removes packages without requesting a purge. Package managers can still change their own files or create snapshots. N, Enter or Esc returns to your selection. Y advances to the last page and confirms there. Clean removal additionally requires typing uppercase `DELETE` and pressing Enter. Press Enter after results to scan again.
+
+### Scope and limits
+
+- Removal runs on the selected machine. APT, Snap, services and machine-wide Docker storage can affect the whole machine. The installer checks known user locations in the target account's home. It does not revoke cloud tokens or erase remote accounts.
+- APT removal is simulated and blocked when it would remove unselected packages or change unrelated dependencies. System Python, protected packages, shared prerequisites and ambiguous providers are retained. There is no blanket autoremove. The Python entry covers optional development packages only.
+- Managed Zsh removal backs up the profile, retains unrelated settings and changes the login shell before removing Zsh. Unrecognized profiles and local modifications may block removal. Multiple NVM versions, global npm tools or shared data can require manual review.
+- Docker cleanup requires a verified local default data root and stopped containers. It can erase **all** data under `/var/lib/docker`, including local databases. Mounted paths and custom roots are blocked. External bind sources, shared containerd storage, external volume services and accounts in the docker group are not deleted.
+- Detection covers catalog APT packages, Ghostty Snap, known native installer paths, NVM, and recognized user npm/pnpm layouts. Older installations are detected without a manifest. Unrecognized paths, modified repositories, shared services, backups, logs and unrelated projects may remain. Review any errors before retrying. Removal is not transactional.
+- Installation snapshots in `~/.local/state/ubuntu-setup/manifests/` record detected versions, packages, known file metadata and shell/service changes. They are not a full filesystem audit. Removal uses a fixed set of paths rather than executing manifest content. Backups and removal logs remain under the same state directory. Treat shell profile backups as private.
 
 ## Before confirming
 
@@ -58,7 +75,7 @@ Press Enter to review the selected count. Only **Y** starts installation. N, Ent
 
 ## Coding agents
 
-Select **OpenCode CLI** and **Claude Code CLI** independently under **Containers & AI**. For just these two, press **D**, select the missing tools with **Space**, then press **Enter** and **Y**. Already installed tools are skipped. A conflicting non-executable launcher is marked protected. The script leaves it in place for manual inspection.
+Select **OpenCode CLI** and **Claude Code CLI** independently under **Containers & AI**. For just these two, select the missing tools with **Space**, then press **Enter** and **Y**. Already installed tools are skipped. A conflicting non-executable launcher is marked protected. The script leaves it in place for manual inspection.
 
 - [OpenCode](https://opencode.ai/docs/) uses its standalone v2 installer with `--no-modify-path`. A new installation gets a symlink under `~/.local/bin` pointing to `~/.opencode/bin/opencode`.
 - [Claude Code](https://code.claude.com/docs/en/setup) uses the native installer and its `~/.local/bin/claude` launcher.
@@ -73,7 +90,7 @@ Run `bash ubuntu-setup.sh --help` for all switches. Combine these with `--remote
 - `--no-docker`, `--no-docker-group` and `--no-zsh` limit system changes.
 - `--zsh-only`, `--fonts` and `--updater-only` select a single maintenance scope. Choose one.
 - `--fix-path` offers a separate login shell repair when needed. Inspect your profile before selecting it.
-- `--menu` and `--all` open the checklist. Neither bypasses confirmation.
+- `--menu` and `--all` open the checklist. Both still start empty and require confirmation.
 
 Progress and verification run per item. The target prints its log path under `~/.local/state/ubuntu-setup/` or the configured XDG state directory. Review logs for sensitive information before sharing. A failed item does not prevent independent items from running. Correct errors and rerun the inventory. A nonzero exit signals a failure or interruption.
 
@@ -92,3 +109,5 @@ add_custom example 'Example' check_example install_example 'curl ca-certificates
 ```
 
 The check receives the row index and must not change the system. Return 0 for installed, 1 for missing, 2 for partial or 3 for protected. The installer receives the same index and should return zero on success. It runs after missing APT dependencies are installed. The check runs again for verification. Define functions before the final call to main. Validate edits with `bash -n ubuntu-setup.sh`, then test on a disposable Ubuntu machine before deployment.
+
+For an APT entry, the corresponding uninstall action is automatic. For a custom installer, add a matching provider detector and approved data paths to the embedded Python removal engine. Unknown installers have no automatic deletion rights. Regression tests in `tests/` use temporary homes and a disposable Ubuntu container.
