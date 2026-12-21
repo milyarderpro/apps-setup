@@ -162,10 +162,11 @@ StartLimitIntervalSec=0
 [Service]
 Type=exec
 WorkingDirectory=%h
+Environment=HOME=%h NVM_DIR=%h/.nvm XDG_CONFIG_HOME=%h/.config
 Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
 UnsetEnvironment=DISPLAY WAYLAND_DISPLAY
 ExecStartPre=/usr/bin/python3 -c "import socket; s=socket.socket(); s.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1); s.bind(('127.0.0.1',20128))"
-ExecStart=/bin/bash -c 'if [[ -s "%h/.nvm/nvm.sh" ]]; then source "%h/.nvm/nvm.sh" --no-use && nvm use --silent default || exit 1; fi; exec "%h/.local/bin/9router" --tray --skip-update --no-browser --host 127.0.0.1 --port 20128'
+ExecStart=/bin/bash -c 'if [[ -s "%h/.nvm/nvm.sh" ]]; then source "%h/.nvm/nvm.sh" --no-use && nvm use --silent default || nvm use --silent node || command -v node || exit 1; fi; exec "%h/.local/bin/9router" --tray --skip-update --no-browser --host 127.0.0.1 --port 20128'
 Restart=always
 RestartSec=10
 TimeoutStopSec=20

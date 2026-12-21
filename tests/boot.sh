@@ -3,7 +3,8 @@
 set -Eeo pipefail
 [[ ${GITHUB_ACTIONS:-} == true && ${RUNNER_ENVIRONMENT:-} == github-hosted ]] || exit 2
 account=appsbootfixture
-sudo useradd -m -s /bin/bash "$account"
+sudo mkdir /var/empty-appssetup
+sudo useradd -m -k /var/empty-appssetup -s /bin/bash "$account"
 uid=$(id -u "$account")
 home="/home/$account"
 trap 'sudo journalctl -b "_UID=$uid" --no-pager -n 50 || true; sudo systemctl status "user@$uid.service" --no-pager || true' ERR
@@ -12,16 +13,24 @@ sudo install -m644 ubuntu-setup.sh "$home/setup.sh"
 sudo loginctl enable-linger "$account"
 sudo systemctl start "user@$uid.service"
 as_user() {
-  sudo -Hu "$account" env XDG_RUNTIME_DIR="/run/user/$uid" DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$uid/bus" bash -e || { sudo journalctl -b "_UID=$uid" --no-pager -n 40; return 1; }
+  sudo -Hu "$account" env XDG_CONFIG_HOME="$home/.config" XDG_RUNTIME_DIR="/run/user/$uid" DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$uid/bus" bash -e || { sudo journalctl -b "_UID=$uid" --no-pager -n 40; return 1; }
 }
 as_user <<'SETUP'
 source "$HOME/setup.sh"
 cd "$HOME"
 export PATH="$HOME/.local/bin:$PATH"
 mkdir -p "$HOME/.local/bin" "$HOME/.local/lib/node_modules/9router"
+mkdir -p "$HOME/.nvm"
+cat > "$HOME/.nvm/nvm.sh" <<'NVM'
+nvm() {
+  [[ $NVM_DIR == "$HOME/.nvm" && $* == 'use --silent default' ]] || return 1
+  export TEST_RUNTIME_READY=yes
+}
+NVM
 cat > "$HOME/.local/lib/node_modules/9router/cli.js" <<'STUB'
 #!/usr/bin/python3
-import socket, sys
+import socket, sys, os
+assert os.environ["TEST_RUNTIME_READY"] == "yes"
 print(sys.argv,flush=True)
 assert sys.argv[1:] == ['--tray','--skip-update','--no-browser','--host','127.0.0.1','--port','20128']
 with socket.socket() as sock:
