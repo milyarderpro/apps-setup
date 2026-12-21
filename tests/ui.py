@@ -118,6 +118,13 @@ if shutil.which('npm'):
                  npm_config_offline='true',npm_config_ignore_scripts='true')
         script=home/'test.sh'
         script.write_text(base.replace('HOME!=Path(ACCOUNT.pw_dir)','HOME!=Path('+repr(str(home))+')'))
+        unit=home/'.config/systemd/user/apps-setup-9router.service'
+        unit.parent.mkdir(parents=True)
+        link.parent.mkdir(parents=True,exist_ok=True)
+        for name in ('systemctl','loginctl'):
+            mock=link.parent/name
+            mock.write_text('#!/bin/bash\necho "$@" >> "$HOME/calls"\nif [[ $1 == show-user ]]; then echo yes; fi\n')
+            mock.chmod(0o755)
         for keep in (True,False):
             pkg.mkdir(parents=True,exist_ok=True)
             (pkg/'package.json').write_text(json.dumps(dict(name='9router',version='1.0.0',bin={'9router':'cli.js'})))
@@ -125,7 +132,7 @@ if shutil.which('npm'):
             (pkg/'cli.js').chmod(0o755)
             link.parent.mkdir(parents=True,exist_ok=True)
             link.symlink_to(pkg/'cli.js')
-            cmd='source "$HOME/test.sh"; catalog; check_9router || exit 1; ids=(9router); titles=(9Router); installers=(install_9router); bundles=(""); manage remove 1'
+            cmd='source "$HOME/test.sh"; catalog; check_9router; [[ $? == 2 ]] || exit 1; mkdir -p "${router_unit%/*}"; router_service > "$router_unit"; check_9router || exit 1; ids=(9router); titles=(9Router); installers=(install_9router); bundles=(""); manage remove 1'
             c=pexpect.spawn('/bin/bash',['-c',cmd],env=env,encoding='utf-8',timeout=30,dimensions=(40,100))
             c.expect_exact('9Router  /  npm')
             c.expect_exact('~/.9router')
@@ -137,5 +144,7 @@ if shutil.which('npm'):
             c.send('y')
             c.expect_exact('1 removed')
             c.expect(pexpect.EOF)
+            assert not unit.exists()
+            assert '--user disable --now apps-setup-9router.service' in (home/'calls').read_text()
             assert not link.is_symlink() and not pkg.exists() and data.exists()==keep
         print('9Router npm uninstall, keep and clean OK')

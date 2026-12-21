@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# Ubuntu Setup 5.4.0 • Ubuntu 24.04 amd64 • Bash 5+
+# Ubuntu Setup 5.5.0 • Ubuntu 24.04 amd64 • Bash 5+
 # Run as the account being configured. No sudo in front of this script.
 set -o pipefail
 usage() {
 cat <<'USAGE'
-Ubuntu Setup 5.4.0
+Ubuntu Setup 5.5.0
   bash ubuntu-setup.sh [--remote user@host] [--check] [options]
   --check             Print the inventory without Gum, sudo or installation
   --no-docker         Exclude Docker
@@ -91,7 +91,7 @@ catalog() {
   add_custom hermes 'Hermes Agent CLI' check_hermes hermes_install 'git curl ca-certificates'
   add_custom opencode 'OpenCode CLI' check_opencode install_opencode 'curl ca-certificates tar gzip'
   add_custom claude 'Claude Code CLI' check_claude install_claude 'curl ca-certificates'
-  add_custom 9router '9Router' check_9router install_9router
+  add_custom 9router '9Router + boot service' check_9router install_9router
 
   category 'Web Browsers'
   add_custom chrome 'Google Chrome' check_chrome install_chrome 'curl ca-certificates'
@@ -151,15 +151,69 @@ check_uv() { has uv; }
 check_pnpm() { has pnpm; }
 check_hermes() { has hermes; }
 # Use the official standalone installers under the target user. Never start login.
+router_unit="$HOME/.config/systemd/user/apps-setup-9router.service"
+router_service() {
+  cat <<'UNIT'
+# Managed by Apps Setup: 9Router
+[Unit]
+Description=9Router local dashboard
+StartLimitIntervalSec=0
+
+[Service]
+Type=exec
+WorkingDirectory=%h
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+UnsetEnvironment=DISPLAY WAYLAND_DISPLAY
+ExecStartPre=/usr/bin/python3 -c "import socket; s=socket.socket(); s.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1); s.bind(('127.0.0.1',20128))"
+ExecStart=/bin/bash -c 'if [[ -s "$HOME/.nvm/nvm.sh" ]]; then source "$HOME/.nvm/nvm.sh" --no-use && nvm use --silent default || exit 1; fi; exec "$HOME/.local/bin/9router" --tray --skip-update --no-browser --host 127.0.0.1 --port 20128'
+Restart=always
+RestartSec=10
+TimeoutStopSec=20
+
+[Install]
+WantedBy=default.target
+UNIT
+}
+router_linger() { [[ $(loginctl show-user "$me" -p Linger --value 2>/dev/null) == yes ]]; }
+router_owned() {
+  [[ ! -L $router_unit && -f $router_unit ]] && router_service | cmp -s - "$router_unit"
+}
 check_9router() {
-  type -P 9router >/dev/null && return 0
-  if [[ -e $HOME/.local/bin/9router || -L $HOME/.local/bin/9router ]]; then return 3; fi
+  local link="$HOME/.local/bin/9router"
+  if [[ -e $router_unit || -L $router_unit ]]; then router_owned || return 3; fi
+  if [[ -x $link ]]; then
+    [[ $(readlink -f "$link") == "$HOME/.local/lib/node_modules/9router/"* ]] || return 3
+    router_owned && router_linger &&
+      systemctl --user is-enabled --quiet apps-setup-9router.service &&
+      systemctl --user is-active --quiet apps-setup-9router.service && return 0
+    return 2
+  fi
+  if [[ -e $link || -L $link ]]; then return 3; fi
+  type -P 9router >/dev/null && return 3
   return 1
 }
 install_9router() {
   if ! has npm || ! has node; then echo '9Router needs Node.js and npm.'; return 1; fi
-  npm install --global --prefix "$HOME/.local" --engine-strict --no-audit --no-fund 9router@latest &&
-    [[ -x $HOME/.local/bin/9router ]] && check_9router
+  if [[ ! -x $HOME/.local/bin/9router ]]; then
+    npm install --global --prefix "$HOME/.local" --engine-strict --no-audit --no-fund 9router@latest || return 1
+  fi
+  [[ -x $HOME/.local/bin/9router ]] || return 1
+  if ! router_owned; then
+    mkdir -p "${router_unit%/*}" && (set -C; router_service > "$router_unit") || return 1
+  fi
+  router_linger || sudo loginctl enable-linger "$me" || return 1
+  systemctl --user daemon-reload &&
+    systemctl --user enable --now apps-setup-9router.service || return 1
+  local attempt
+  for attempt in {1..60}; do
+    if systemctl --user is-active --quiet apps-setup-9router.service &&
+       /usr/bin/python3 -c 'import socket; socket.create_connection(("127.0.0.1",20128),1).close()' 2>/dev/null; then
+      return 0
+    fi
+    sleep 1
+  done
+  echo '9Router is not ready. Check journalctl --user -u apps-setup-9router.service'
+  return 1
 }
 check_opencode() {
   type -P opencode >/dev/null && return 0
@@ -688,7 +742,7 @@ manage() {
   for i in "${!titles[@]}"; do
     fields+=("${ids[i]}" "${titles[i]}" "${installers[i]}" "${bundles[i]}")
   done
-  /usr/bin/python3 -I - "$1" "$scope" "$2" "${fields[@]}" <<'PY52'
+  ROUTER_UNIT_CONTENT="$(router_service)" /usr/bin/python3 -I - "$1" "$scope" "$2" "${fields[@]}" <<'PY52'
 """Local removal engine. Never interpret manifest strings as commands or paths."""
 import os, sys, re, stat, json, time, shutil, subprocess, tempfile, termios, tty, select, pwd
 from pathlib import Path
@@ -699,6 +753,7 @@ HOME = Path.home()
 ACCOUNT = pwd.getpwuid(os.getuid())
 STATE = HOME/'.local/state/ubuntu-setup'
 MAN = STATE/'manifests'
+ROUTER_UNIT='.config/systemd/user/apps-setup-9router.service'
 
 env = dict(os.environ, LC_ALL="C", DEBIAN_FRONTEND="noninteractive")
 class Refuse(Exception): pass
@@ -924,6 +979,13 @@ def make(key,label,kind,pkgs,scope):
         if unit.is_symlink() or not unit.is_file() or 'hermes' not in unit.read_text(errors='replace'): p.why='Custom gateway'
         p.programs.append('.config/systemd/user/hermes-gateway.service')
         p.special.append('stop user gateway')
+    if key=='9router' and exists(ROUTER_UNIT):
+        unit=safe(ROUTER_UNIT)
+        if unit.is_symlink() or not unit.is_file() or unit.read_bytes()!=(os.environ['ROUTER_UNIT_CONTENT']+'\n').encode():
+            p.why='Custom 9Router service'
+        else:
+            p.programs.append(ROUTER_UNIT)
+            p.special.append('stop and disable 9Router boot service')
     if key in NPM and exe:
         p.manager=manager(key,Path(exe))
         if p.manager:
@@ -1086,6 +1148,8 @@ def one_plan(p,clean):
     if p.key=='hermes' and '.config/systemd/user/hermes-gateway.service' in p.programs:
         run('systemctl','--user','disable','--now','hermes-gateway.service')
     if p.key=='zsh': profile(p,True)
+    if ROUTER_UNIT in p.programs:
+        run('systemctl','--user','disable','--now','apps-setup-9router.service')
     if p.manager: run(*p.manager)
     if p.method=='Snap':
         run('/usr/bin/sudo','/usr/bin/snap','remove','ghostty',*(['--purge'] if clean else []))
@@ -1096,7 +1160,7 @@ def one_plan(p,clean):
         if exists(rel): erase(rel)
     if any(exists(q) for q in p.programs): raise Refuse('Launcher still present')
     if p.key in BINS and shutil.which(BINS[p.key]): raise Refuse('Another provider remains. User data preserved.')
-    if p.key=='hermes' and '.config/systemd/user/hermes-gateway.service' in p.programs:
+    if ROUTER_UNIT in p.programs or '.config/systemd/user/hermes-gateway.service' in p.programs:
         run('systemctl','--user','daemon-reload')
     if clean:
         for rel in p.data: erase(rel)
@@ -1299,6 +1363,7 @@ apply() {
     for dep in "${deps[@]}"; do pkg "$dep" || need_sudo=1; done
     case ${installers[i]} in
       install_chrome|install_one|install_roxy|install_docker) need_sudo=1 ;;
+      install_9router) router_linger || need_sudo=1 ;;
       install_ghost) has ghostty || need_sudo=1 ;;
       install_zsh) if [[ $scope != --fonts && $scope != --updater-only && $(getent passwd "$me" | cut -d: -f7) != */zsh ]]; then need_sudo=1; fi ;;
     esac
@@ -1582,7 +1647,7 @@ draw() {
   [[ -n $notice ]] && info=$notice
   short="Ubuntu 24.04 · amd64 · $location"
   local out
-  printf -v out '\033[H  %s%s  %sv5.4.0%s\033[K\n  %s%.*s%s\033[K\n  %s%s\033[K\n%s\033[K\n  %s%d installed  %s%d selected  %s%d/%d%s\033[K\n  %s%.*s%s\033[K\n  %s%.*s%s\033[K\n  %s%.*s%s\033[K\n  %s%.*s%s\033[J' \
+  printf -v out '\033[H  %s%s  %sv5.5.0%s\033[K\n  %s%.*s%s\033[K\n  %s%s\033[K\n%s\033[K\n  %s%d installed  %s%d selected  %s%d/%d%s\033[K\n  %s%.*s%s\033[K\n  %s%.*s%s\033[K\n  %s%.*s%s\033[K\n  %s%.*s%s\033[J' \
     "$banner" "$reset" "$muted" "$reset" "$muted" "$((cols-3))" "$short" "$reset" "$modebar" "$reset" "$body" \
     "$green" "$installed" "$lavender" "$count" "$muted" "$((${#visible[@]} ? cursor+1 : 0))" "${#visible[@]}" "$reset" \
     "$peach" "$((cols-3))" "$warn" "$reset" "$peach" "$((cols-3))" "$hint" "$reset" \

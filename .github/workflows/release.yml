@@ -26,6 +26,8 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y python3-pexpect
           /usr/bin/python3 tests/ui.py
+      - name: Verify 9Router boot service without a desktop login
+        run: bash tests/boot.sh
       - name: Exercise APT over loopback SSH and locally in isolated Ubuntu
         run: |
           docker run --rm -v "$PWD:/src:ro" -w /src -e APPS_SETUP_TEST=isolated ubuntu:24.04 bash tests/ubuntu.sh
@@ -38,7 +40,7 @@ jobs:
     timeout-minutes: 5
     concurrency: publish-apps-setup
     env:
-      VERSION: v5.4.0
+      VERSION: v5.5.0
     steps:
       - uses: actions/checkout@v6
         with:
@@ -53,5 +55,5 @@ jobs:
             echo "Already released. Bump VERSION for new releases."
             exit 0
           fi
-          gh release create "$VERSION" --target "$GITHUB_SHA" --latest --title "Ubuntu Setup $VERSION" --notes "Adds 9Router to Containers & AI with user-level npm installation, detection, and uninstall. Press Space in the removal preview to keep local data." ubuntu-setup.sh ubuntu-setup.sh.sha256
+          gh release create "$VERSION" --target "$GITHUB_SHA" --latest --title "Ubuntu Setup $VERSION" --notes "9Router now starts at boot before login via a managed systemd user service and lingering. Existing Apps Setup users can select the partial entry to activate it. Dashboard listens on 127.0.0.1:20128." ubuntu-setup.sh ubuntu-setup.sh.sha256
           bash install.sh --help

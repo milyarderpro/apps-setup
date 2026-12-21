@@ -1,0 +1,45 @@
+#!/usr/bin/env bash
+# Disposable GitHub-hosted Ubuntu VM only. Never launch a real router in CI.
+set -eo pipefail
+[[ ${GITHUB_ACTIONS:-} == true && ${RUNNER_ENVIRONMENT:-} == github-hosted ]] || exit 2
+account=appsbootfixture
+sudo useradd -m -s /bin/bash "$account"
+uid=$(id -u "$account")
+home="/home/$account"
+trap 'sudo loginctl disable-linger "$account"; sudo systemctl stop "user@$uid.service"' EXIT
+sudo install -m644 ubuntu-setup.sh "$home/setup.sh"
+sudo loginctl enable-linger "$account"
+sudo systemctl start "user@$uid.service"
+as_user() {
+  sudo -Hu "$account" env XDG_RUNTIME_DIR="/run/user/$uid" DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$uid/bus" bash -e
+}
+as_user <<'SETUP'
+source "$HOME/setup.sh"
+export PATH="$HOME/.local/bin:$PATH"
+mkdir -p "$HOME/.local/bin" "$HOME/.local/lib/node_modules/9router"
+cat > "$HOME/.local/lib/node_modules/9router/cli.js" <<'STUB'
+#!/bin/bash
+[[ $* == '--tray --skip-update --no-browser --host 127.0.0.1 --port 20128' ]] || exit 1
+exec /usr/bin/python3 -m http.server 20128 --bind 127.0.0.1 --directory "$HOME/.local/bin"
+STUB
+chmod +x "$HOME/.local/lib/node_modules/9router/cli.js"
+ln -s ../lib/node_modules/9router/cli.js "$HOME/.local/bin/9router"
+# Only exercise the existing-package path. Never invoke npm.
+npm() { exit 1; }
+node() { exit 1; }
+router_linger
+install_9router
+check_9router
+systemd-analyze --user verify "$router_unit"
+SETUP
+# Recreate the entire user manager without a desktop or SSH login.
+sudo systemctl restart "user@$uid.service"
+as_user <<'CHECK'
+source "$HOME/setup.sh"
+for i in {1..30}; do
+  if check_9router && curl -fsS http://127.0.0.1:20128/ >/dev/null; then exit 0; fi
+  sleep 1
+done
+systemctl --user status apps-setup-9router.service
+exit 1
+CHECK
