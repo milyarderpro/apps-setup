@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# Ubuntu Setup 5.6.0 • Ubuntu 24.04 amd64 • Bash 5+
+# Ubuntu Setup 5.7.0 • Ubuntu 24.04 amd64 • Bash 5+
 # Run as the account being configured. No sudo in front of this script.
 set -o pipefail
 usage() {
 cat <<'USAGE'
-Ubuntu Setup 5.6.0
+Ubuntu Setup 5.7.0
   bash ubuntu-setup.sh [--remote user@host] [--check] [options]
   --check             Print the inventory without Gum, sudo or installation
   --no-docker         Exclude Docker
@@ -91,6 +91,8 @@ catalog() {
   add_custom hermes 'Hermes Agent CLI' check_hermes hermes_install 'git curl ca-certificates'
   add_custom opencode 'OpenCode CLI' check_opencode install_opencode 'curl ca-certificates tar gzip'
   add_custom claude 'Claude Code CLI' check_claude install_claude 'curl ca-certificates'
+  add_custom codex 'Codex CLI' check_codex install_codex 'curl ca-certificates tar gzip'
+  add_custom chatgpt 'ChatGPT Desktop + Codex' check_chatgpt install_chatgpt 'curl ca-certificates'
   add_custom 9router '9Router + boot service' check_9router install_9router
 
   category 'Web Browsers'
@@ -319,6 +321,41 @@ install_9router() {
   systemctl --user daemon-reload
   if ((active)); then systemctl --user start "$unit"; fi
   return 1
+}
+check_codex() {
+  local f
+  type -P codex >/dev/null && return 0
+  # Do not install another provider over an inactive NVM copy or custom launcher.
+  for f in "$HOME/.local/bin/codex" "$NVM_DIR"/versions/node/v*/bin/codex; do
+    if [[ -e $f || -L $f ]]; then return 3; fi
+  done
+  if [[ ${CODEX_HOME:-$HOME/.codex} != "$HOME/.codex" ||
+        ${CODEX_INSTALL_DIR:-$HOME/.local/bin} != "$HOME/.local/bin" ||
+        -L $HOME/.codex || -L $HOME/.codex/packages || -L $HOME/.codex/packages/standalone ]]; then return 3; fi
+  return 1
+}
+install_codex() {
+  local exe="$HOME/.local/bin/codex" script="$work/codex.sh"
+  fetch https://chatgpt.com/codex/install.sh "$script" &&
+    sh -n "$script" &&
+    CODEX_NON_INTERACTIVE=1 sh "$script" &&
+    [[ -x $exe ]] && timeout 45 "$exe" --version
+}
+check_chatgpt() {
+  if pkg chatgpt; then
+    [[ -x /usr/bin/chatgpt && -f /usr/share/applications/chatgpt.desktop ]] && return 0
+    return 3
+  fi
+  if type -P chatgpt >/dev/null || [[ -L /usr/bin/chatgpt ]]; then return 3; fi
+  return 1
+}
+install_chatgpt() {
+  local deb="$work/chatgpt.deb"
+  fetch https://persistent.oaistatic.com/codex-app-prod/linux/deb/latest/chatgpt_amd64.deb "$deb" || return 1
+  if [[ $(dpkg-deb -f "$deb" Package) != chatgpt || $(dpkg-deb -f "$deb" Architecture) != amd64 ]]; then
+    echo 'Expected the ChatGPT amd64 package.'; return 1
+  fi
+  chmod 644 "$deb" && apt_install "$deb" && check_chatgpt
 }
 check_opencode() {
   type -P opencode >/dev/null && return 0
@@ -906,9 +943,9 @@ DATA={
  'hermes':'.hermes .cache/hermes .config/hermes',
  'docker':'.docker', 'node':'.nvm/.cache', 'zsh':'.zcompdump .zsh_history .cache/p10k-instant-prompt',
 }
-NPM={'9router':('9router',),'claude':('@anthropic-ai/claude-code',),'opencode':('@opencode/cli','opencode-ai'),'pnpm':('pnpm','@pnpm/exe')}
-BINS={'9router':'9router','roxy':'roxybrowser','claude':'claude','opencode':'opencode','node':'node','pnpm':'pnpm','hermes':'hermes','uv':'uv','ghostty':'ghostty','chrome':'google-chrome','one':'1browser'}
-APT={'roxy':['roxybrowser','roxy-browser'],'chrome':['google-chrome-stable'], 'one':'onebrowser-browser onebrowser 1browser 1browser-browser onebrowser-browser-stable 1browser-stable'.split(),
+NPM={'codex':('@openai/codex',),'9router':('9router',),'claude':('@anthropic-ai/claude-code',),'opencode':('@opencode/cli','opencode-ai'),'pnpm':('pnpm','@pnpm/exe')}
+BINS={'codex':'codex','chatgpt':'chatgpt','9router':'9router','roxy':'roxybrowser','claude':'claude','opencode':'opencode','node':'node','pnpm':'pnpm','hermes':'hermes','uv':'uv','ghostty':'ghostty','chrome':'google-chrome','one':'1browser'}
+APT={'chatgpt':['chatgpt'],'roxy':['roxybrowser','roxy-browser'],'chrome':['google-chrome-stable'], 'one':'onebrowser-browser onebrowser 1browser 1browser-browser onebrowser-browser-stable 1browser-stable'.split(),
      'docker':'docker-ce docker-ce-cli docker-buildx-plugin docker-compose-plugin docker-ce-rootless-extras docker.io docker-compose-v2'.split(),
      'zsh':['zsh'],'ghostty':['ghostty'],'node':['nodejs','npm'],'uv':['uv'],'pnpm':['pnpm']}
 CORE={'python3','ca-certificates','gnupg','software-properties-common','apt','sudo','dpkg','bash','coreutils','systemd','openssh-server','ubuntu-minimal'}
@@ -951,8 +988,8 @@ def protect_tree(rel):
                     raise Refuse('Preserve local Zsh edits')
             else: raise Refuse(f'Project found in {rel}')
             if '.git' in dirs: dirs.remove('.git')
-        if name=='.hermes' and any(d in dirs and ((Path(root)/d).is_symlink() or os.listdir(Path(root)/d)) for d in ['projects','workspace','workspaces']):
-            raise Refuse('Move Hermes workspaces before cleanup')
+        if name in ('.hermes','.config/Codex','.config/ChatGPT') and any(d in dirs and ((Path(root)/d).is_symlink() or os.listdir(Path(root)/d)) for d in ['projects','workspace','workspaces']):
+            raise Refuse('Move workspaces before cleanup')
 
 def erase(rel):
     p=safe(rel)
@@ -1036,6 +1073,33 @@ def repositories(key):
             out.append(f)
     return out
 
+# Keep project trees, worktrees, skills and unknown files out of cleanup.
+CODEX_STATE=('auth.json config.toml history.jsonl version.json session_index.jsonl '
+             'sessions archived_sessions log tmp cache models_cache.json '
+             'state_5.sqlite state_5.sqlite-shm state_5.sqlite-wal '
+             'logs_1.sqlite logs_1.sqlite-shm logs_1.sqlite-wal')
+REMOVING=set()
+def codex_plan(p,exe):
+    launcher='.local/bin/codex'
+    root='.codex/packages/standalone'
+    if exists(launcher) and not p.manager:
+        link=safe(launcher)
+        base=safe(root)
+        current=base/'current'
+        releases=base/'releases'
+        if (link.is_symlink() and not base.is_symlink() and not releases.is_symlink()
+            and current.is_symlink() and current.resolve().parent==releases
+            and link.readlink() in (current/'bin/codex',current/'codex')
+            and current.resolve() in link.resolve().parents
+            and (not exe or Path(exe)==link)):
+            p.method='Standalone'
+            p.programs.extend([launcher,root])
+        else: p.why='Unknown Codex launcher'
+    if (installed('chatgpt') and 'chatgpt' not in REMOVING) or (shutil.which('chatgpt') and not installed('chatgpt')):
+        p.special.append('preserve shared Codex data for ChatGPT Desktop')
+    elif os.environ.get('CODEX_HOME',str(HOME/'.codex'))==str(HOME/'.codex'):
+        p.data.extend('.codex/'+f for f in CODEX_STATE.split() if exists('.codex/'+f))
+
 def make(key,label,kind,pkgs,scope):
     p=Plan(key,label)
     if key=='path' or (key=='zsh' and scope!='normal' and scope!='--zsh-only'): return p
@@ -1096,7 +1160,11 @@ def make(key,label,kind,pkgs,scope):
         else:
             p.programs.append(ROUTER_UNIT)
             p.special.append('stop and disable 9Router boot service')
-    if key in ('9router','pnpm'):
+    if key=='chatgpt':
+        for folder in ('.config/Codex','.config/ChatGPT'):
+            if exists(folder+'/Local State') or exists(folder+'/Preferences'):
+                p.data.append(folder)
+    if key in ('9router','pnpm','codex'):
         # Include inactive NVM versions. Never purge shared data under a second copy.
         links=[HOME/'.local/bin'/key,*HOME.glob('.nvm/versions/node/v*/bin/'+key)]
         if exe: links.append(Path(exe))
@@ -1108,6 +1176,7 @@ def make(key,label,kind,pkgs,scope):
         if p.manager:
             if p.method: p.why='Multiple providers'
             p.method=p.manager[0]
+    if key=='codex': codex_plan(p,exe)
     if key in ('claude','opencode','uv','pnpm','hermes') and not p.manager and not p.packages:
         launcher='.local/bin/'+key
         if key=='opencode' and exists('.opencode/bin/opencode'):
@@ -1158,7 +1227,7 @@ def snapshot(row,scope):
         try:
             version=json.loads((Path(binary).resolve().parent/'package.json').read_text()).get('version','')
         except (OSError,ValueError): pass
-    if not version and binary and key in ('opencode','claude','uv','node','pnpm','hermes','ghostty'):
+    if not version and binary and key in ('codex','opencode','claude','uv','node','pnpm','hermes','ghostty'):
         try:
             output=subprocess.run([binary,'--version'],capture_output=True,text=True,timeout=6,stdin=subprocess.DEVNULL).stdout
             m=re.search(r'\b\d+\.\d+(?:\.\d+)?',output)
@@ -1236,6 +1305,8 @@ def one_plan(p,clean):
         raise Refuse('Snap may affect other local accounts')
     if p.key in ('git','fzf') and exists('.oh-my-zsh/oh-my-zsh.sh'):
         raise Refuse('Managed Zsh still uses this tool')
+    if p.key=='codex' and clean and p.data and (installed('chatgpt') or shutil.which('chatgpt')):
+        raise Refuse('ChatGPT Desktop remains. Shared Codex data preserved.')
     if p.key=='pnpm' and any((HOME/'.local/share/pnpm/global').glob('*/node_modules/*')):
         raise Refuse('Other global pnpm tools detected')
     if p.key=='node' and shutil.which('9router'):
@@ -1378,6 +1449,7 @@ def main():
         manifest(rows[int(mask)],scope,os.environ['SETUP_BEFORE'])
         return
     if action!='remove' or not re.fullmatch('[01]+',mask) or len(mask)!=len(rows): raise Refuse('Invalid selection')
+    REMOVING.update(row[0] for row,bit in zip(rows,mask) if bit=='1')
     pairs=[(row,build(row,scope)) for row,bit in zip(rows,mask) if bit=='1']
     if not pairs or any(p.status() not in ('1','2') for _,p in pairs): return 42
     clean=preview([p for _,p in pairs])
@@ -1390,7 +1462,7 @@ def main():
     errors=ok=skipped=0
     before=shutil.disk_usage(HOME).free
     with tempfile.NamedTemporaryFile(dir=logdir,prefix='remove-',mode='w',delete=False) as log:
-        for row,p in sorted(pairs,key=lambda x:x[1].key in ('git','node','curl','fzf')):
+        for row,p in sorted(pairs,key=lambda x: -1 if x[1].key=='chatgpt' else int(x[1].key in ('git','node','curl','fzf'))):
             if p.status()=='2' and not clean:
                 skipped+=1; continue
             try:
@@ -1435,7 +1507,7 @@ run_item() {
   ensure_apt "${deps[@]}" || return 1
   "${installers[i]}" "$i" || return 1
   case ${installers[i]} in
-    install_uv|install_pnpm|hermes_install|install_opencode|install_claude|install_9router) shell_paths 1 0 || return 1 ;;
+    install_uv|install_pnpm|hermes_install|install_opencode|install_claude|install_codex|install_9router) shell_paths 1 0 || return 1 ;;
   esac
   hash -r
   probe "$i"
@@ -1482,7 +1554,7 @@ apply() {
     read -ra deps <<< "${bundles[i]}"
     for dep in "${deps[@]}"; do pkg "$dep" || need_sudo=1; done
     case ${installers[i]} in
-      install_chrome|install_one|install_roxy|install_docker) need_sudo=1 ;;
+      install_chatgpt|install_chrome|install_one|install_roxy|install_docker) need_sudo=1 ;;
       install_9router) router_linger || need_sudo=1 ;;
       install_ghost) has ghostty || need_sudo=1 ;;
       install_zsh) if [[ $scope != --fonts && $scope != --updater-only && $(getent passwd "$me" | cut -d: -f7) != */zsh ]]; then need_sudo=1; fi ;;
@@ -1746,6 +1818,7 @@ draw() {
     body+="$line"$'\033[K\n'; ((used+=1))
   done
   while ((used<cap)); do body+=$'\033[K\n'; ((used+=1)); done
+  if selected chatgpt && ((!uninstall)); then hint='ChatGPT Desktop download ~516 MiB. Size may vary.'; fi
   if selected docker && ((grant)); then warn='Docker group grants root-level access.'; fi
   if selected zsh && [[ $scope != --fonts && $scope != --updater-only ]]; then
     hint='Zsh becomes your login shell.'
@@ -1774,7 +1847,7 @@ draw() {
   [[ -n $notice ]] && info=$notice
   short="Ubuntu 24.04 · amd64 · $location"
   local out
-  printf -v out '\033[H  %s%s  %sv5.6.0%s\033[K\n  %s%.*s%s\033[K\n  %s%s\033[K\n%s\033[K\n  %s%d installed  %s%d selected  %s%d/%d%s\033[K\n  %s%.*s%s\033[K\n  %s%.*s%s\033[K\n  %s%.*s%s\033[K\n  %s%.*s%s\033[J' \
+  printf -v out '\033[H  %s%s  %sv5.7.0%s\033[K\n  %s%.*s%s\033[K\n  %s%s\033[K\n%s\033[K\n  %s%d installed  %s%d selected  %s%d/%d%s\033[K\n  %s%.*s%s\033[K\n  %s%.*s%s\033[K\n  %s%.*s%s\033[K\n  %s%.*s%s\033[J' \
     "$banner" "$reset" "$muted" "$reset" "$muted" "$((cols-3))" "$short" "$reset" "$modebar" "$reset" "$body" \
     "$green" "$installed" "$lavender" "$count" "$muted" "$((${#visible[@]} ? cursor+1 : 0))" "${#visible[@]}" "$reset" \
     "$peach" "$((cols-3))" "$warn" "$reset" "$peach" "$((cols-3))" "$hint" "$reset" \

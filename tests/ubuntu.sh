@@ -62,3 +62,65 @@ for keep in (True,False):
         assert (Path.home()/f).exists()==keep
 PY
 runuser -u tester -- bash -c 'source ubuntu-setup.sh; ! check_roxy'
+
+# Local package and CLI fixtures, no OpenAI downloads or login in CI.
+runuser -u tester -- bash -e <<'FIXTURE'
+source ubuntu-setup.sh
+export PATH="$HOME/.local/bin:$PATH"
+work=$(mktemp -d)
+chmod 711 "$work"
+mkdir -p "$work/pkg/DEBIAN" "$work/pkg/usr/bin" "$work/pkg/usr/share/applications"
+printf '#!/bin/sh\nexit 1\n' >"$work/pkg/usr/bin/chatgpt"
+chmod 755 "$work/pkg/usr/bin/chatgpt"
+touch "$work/pkg/usr/share/applications/chatgpt.desktop"
+fetch() {
+  case "$1" in
+    https://persistent.oaistatic.com/*/chatgpt_amd64.deb)
+      printf 'Package: %s\nVersion: 1.0\nArchitecture: %s\nMaintainer: Test <test@example.org>\nDescription: Desktop fixture\n' "$package" "$arch" >"$work/pkg/DEBIAN/control"
+      dpkg-deb --root-owner-group -b "$work/pkg" "$2" ;;
+    https://chatgpt.com/codex/install.sh)
+      cat >"$2" <<'INSTALL'
+set -e
+test "$CODEX_NON_INTERACTIVE" = 1
+root="$HOME/.codex/packages/standalone"
+mkdir -p "$HOME/.local/bin" "$root/releases/test/bin"
+printf '#!/bin/sh\ntest "$1" = --version\n' >"$root/releases/test/bin/codex"
+chmod 755 "$root/releases/test/bin/codex"
+ln -s "$root/releases/test" "$root/current"
+ln -s "$root/current/bin/codex" "$HOME/.local/bin/codex"
+INSTALL
+      ;;
+    *) return 1 ;;
+  esac
+}
+refreshed=1
+package=unexpected arch=amd64
+if install_chatgpt; then exit 1; fi
+package=chatgpt arch=arm64
+if install_chatgpt; then exit 1; fi
+arch=amd64
+install_chatgpt
+install_codex
+check_chatgpt
+check_codex
+mkdir -p ~/.config/Codex ~/.codex/worktrees/keep
+touch ~/.config/Codex/Preferences ~/.codex/auth.json ~/.codex/worktrees/keep/project
+rm -rf -- "$work"
+FIXTURE
+runuser -u tester -- python3 - <<'PY'
+import pexpect
+from pathlib import Path
+command='source ubuntu-setup.sh; export PATH="$HOME/.local/bin:$PATH"; add_custom codex "Codex CLI" check_codex install_codex; add_custom chatgpt "ChatGPT Desktop + Codex" check_chatgpt install_chatgpt; manage remove 11'
+c=pexpect.spawn('/bin/bash',['-c',command],encoding='utf-8',timeout=75,dimensions=(45,100))
+c.logfile=__import__('sys').stdout
+c.expect_exact('~/.codex/auth.json')
+c.expect_exact('APT chatgpt')
+c.expect_exact('[y/N]')
+c.send('y')
+c.expect_exact('2 removed')
+c.expect(pexpect.EOF)
+home=Path.home()
+assert (home/'.codex/worktrees/keep/project').exists()
+assert not (home/'.codex/auth.json').exists() and not (home/'.config/Codex').exists()
+assert not (home/'.local/bin/codex').is_symlink() and not Path('/usr/bin/chatgpt').exists()
+PY

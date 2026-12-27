@@ -1,4 +1,4 @@
-# Apps Setup · Ubuntu 5.6.0
+# Apps Setup · Ubuntu 5.7.0
 
 A single-file Bash installer and uninstaller for Ubuntu 24.04 LTS on amd64. Use the same keyboard checklist on a workstation or over SSH. The seven categories cover system utilities, terminal tools, shell and appearance, development, containers and AI, browsers, and desktop utilities.
 
@@ -95,6 +95,17 @@ uv self update
 ```
 
 ## Coding agents
+
+### Codex CLI and ChatGPT Desktop
+
+Select either or both under **Containers & AI**. Both start unchecked. Sign in manually after installation. Setup does not open the app, enable a boot service or require Node.js for these entries.
+
+- **Codex CLI** uses [OpenAI’s standalone installer](https://learn.chatgpt.com/docs/codex/cli) without prompts. Run `codex` in a new terminal. Use `codex update` if supported by your release. Existing npm installations are skipped. For an npm installation, update with `npm i -g @openai/codex@latest`.
+- **ChatGPT Desktop + Codex** uses the [official Linux preview](https://learn.chatgpt.com/docs/linux/linux-app) for Ubuntu amd64. The download is about 516 MiB and varies by version. The package configures an APT repository. Update with `sudo apt update && sudo apt install --only-upgrade chatgpt`. Open ChatGPT from the applications menu or run `chatgpt` in a graphical session on the target machine. An SSH session can install it without opening a desktop.
+
+Close both tools before removal. **Keep data** retains settings and sessions. Clean desktop removal purges the APT package and recognized Electron profiles. Clean CLI removal targets known Codex state, including credentials and chat history, only when Desktop is absent or also being removed. It preserves worktrees, skills and unknown files. Review the listed paths. Custom launchers, custom paths, multiple providers and system-wide npm copies may need manual review.
+
+### OpenCode and Claude Code
 
 Select **OpenCode CLI** and **Claude Code CLI** independently under **Containers & AI**. For just these two, select the missing tools with **Space**, then press **Enter** and **Y**. Already installed tools are skipped. A conflicting non-executable launcher is marked protected. The script leaves it in place for manual inspection.
 

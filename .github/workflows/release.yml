@@ -23,9 +23,12 @@ jobs:
           grep -F 'Claude Code CLI' inventory.txt
           grep -F 'OpenCode CLI' inventory.txt
           grep -F '9Router' inventory.txt
+          grep -F 'Codex CLI' inventory.txt
+          grep -F 'ChatGPT Desktop + Codex' inventory.txt
           sudo apt-get update -qq
           sudo apt-get install -y python3-pexpect
           /usr/bin/python3 tests/ui.py
+          /usr/bin/python3 tests/codex.py
           bash tests/npm.sh
       - name: Verify 9Router boot service without a desktop login
         run: bash tests/boot.sh
@@ -41,7 +44,7 @@ jobs:
     timeout-minutes: 5
     concurrency: publish-apps-setup
     env:
-      VERSION: v5.6.0
+      VERSION: v5.7.0
     steps:
       - uses: actions/checkout@v6
         with:
@@ -56,5 +59,5 @@ jobs:
             echo "Already released. Bump VERSION for new releases."
             exit 0
           fi
-          gh release create "$VERSION" --target "$GITHUB_SHA" --latest --title "Ubuntu Setup $VERSION" --notes "Use the standard npm global prefix for 9Router and pnpm. Select migrate, duplicate or repair entries in Install to upgrade existing setups. The managed 9Router service starts before login on 127.0.0.1:20128. uv now uses its default directory." ubuntu-setup.sh ubuntu-setup.sh.sha256
+          gh release create "$VERSION" --target "$GITHUB_SHA" --latest --title "Ubuntu Setup $VERSION" --notes "Add independent Codex CLI and ChatGPT Desktop + Codex entries. Use the official standalone CLI installer and Ubuntu amd64 package. Shared Codex data is protected when Desktop remains installed." ubuntu-setup.sh ubuntu-setup.sh.sha256
           bash install.sh --help
