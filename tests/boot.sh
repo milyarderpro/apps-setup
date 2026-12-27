@@ -57,7 +57,7 @@ sudo loginctl enable-linger "$account"
 sudo systemctl start "user@$uid.service"
 # Verify HTTP before running any command in a login session.
 curl --retry 15 --retry-connrefused --retry-delay 1 --max-time 3 -fsS http://127.0.0.1:20128/
-sudo -Hu "$account" env XDG_CONFIG_HOME="$home/.config" XDG_RUNTIME_DIR="/run/user/$uid" DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$uid/bus" bash -e <<'CHECK'
+sudo -Hu "$account" env -i HOME="$home" USER="$account" PATH=/usr/bin:/bin NVM_DIR="$home/.nvm" XDG_CONFIG_HOME="$home/.config" XDG_RUNTIME_DIR="/run/user/$uid" DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$uid/bus" bash -e <<'CHECK'
 cd "$HOME"
 source "$HOME/setup.sh"
 source "$NVM_DIR/nvm.sh"
