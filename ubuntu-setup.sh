@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# Ubuntu Setup 5.5.0 • Ubuntu 24.04 amd64 • Bash 5+
+# Ubuntu Setup 5.6.0 • Ubuntu 24.04 amd64 • Bash 5+
 # Run as the account being configured. No sudo in front of this script.
 set -o pipefail
 usage() {
 cat <<'USAGE'
-Ubuntu Setup 5.5.0
+Ubuntu Setup 5.6.0
   bash ubuntu-setup.sh [--remote user@host] [--check] [options]
   --check             Print the inventory without Gum, sudo or installation
   --no-docker         Exclude Docker
@@ -148,11 +148,86 @@ ensure_apt() {
   if ((${#missing[@]})); then apt_install "${missing[@]}"; fi
 }
 check_uv() { has uv; }
-check_pnpm() { has pnpm; }
+# Only migrate launchers belonging to a verified npm package. A user may
+# intentionally have ~/.local as their normal global prefix.
+npm_match() {
+  local root=$1 name=$2
+  [[ -L $root/bin/$name && -x $root/bin/$name ]] || return 1
+  /usr/bin/python3 -I - "$root" "$name" <<'MATCH'
+import json,sys
+from pathlib import Path
+root,name=Path(sys.argv[1]),sys.argv[2]
+pkg=root/'lib/node_modules'/name
+link=root/'bin'/name
+try:
+    meta=json.loads((pkg/'package.json').read_text())
+    entry=meta['bin']
+    if isinstance(entry,dict): entry=entry[name]
+    target=(pkg/entry).resolve()
+    ok=(pkg.resolve()==pkg and link.parent.resolve()==link.parent and
+        meta['name']==name and pkg in target.parents and link.resolve()==target)
+except (ValueError,KeyError,TypeError,OSError,RuntimeError):
+    ok=False
+sys.exit(0 if ok else 1)
+MATCH
+}
+npm_layout() {
+  local name=$1 old="$HOME/.local" other link
+  global_root='' legacy=0 current=0
+  if has npm && has node; then
+    global_root=$(npm prefix -g 2>/dev/null) || global_root=''
+    [[ $global_root == /* && $global_root != *$'\n'* ]] || global_root=''
+  fi
+  if [[ -n $global_root ]]; then
+    link="$global_root/bin/$name"
+    if npm_match "$global_root" "$name"; then current=1
+    elif [[ -e $link || -L $link || -e $global_root/lib/node_modules/$name ]]; then return 3; fi
+  fi
+  if [[ $global_root != "$old" ]]; then
+    if npm_match "$old" "$name"; then legacy=1
+    elif [[ -e $old/bin/$name || -L $old/bin/$name || -e $old/lib/node_modules/$name ]]; then return 3; fi
+  fi
+  other=$(type -P "$name" || :)
+  if [[ -n $other && $other != "$old/bin/$name" && $other != "$global_root/bin/$name" ]]; then return 3; fi
+  if ((legacy && current)); then return 5; fi
+  if ((legacy)); then return 4; fi
+  if ((current)); then return 0; fi
+  return 1
+}
+check_pnpm() { npm_layout pnpm; }
+prepare_global() {
+  local name=$1 state=0
+  npm_layout "$name" || state=$?
+  ((state!=3)) || return 1
+  if [[ -z $global_root ]]; then echo 'Node.js and npm required.'; return 1; fi
+  if ((!current)); then
+    if [[ $global_root != "$HOME/"* && ! -w $global_root ]]; then
+      echo 'Global npm prefix not writable. Select NVM + Node.js LTS + npm.'; return 1
+    fi
+    npm install -g "$name@latest" --prefer-online --engine-strict --no-audit --no-fund || return 1
+  fi
+  npm_match "$global_root" "$name" || return 1
+  export PATH="$global_root/bin:$PATH"
+  hash -r
+}
+finish_global() {
+  local name=$1
+  if ((legacy)); then
+    [[ $global_root != "$HOME/.local" ]] && npm_match "$global_root" "$name" &&
+      npm_match "$HOME/.local" "$name" || return 1
+    npm uninstall --global --ignore-scripts --prefix "$HOME/.local" "$name" || return 1
+    hash -r
+  fi
+  npm_match "$global_root" "$name"
+}
+install_pnpm() {
+  prepare_global pnpm && "$global_root/bin/pnpm" --version && finish_global pnpm
+}
+
 check_hermes() { has hermes; }
 # Use the official standalone installers under the target user. Never start login.
 router_unit="$HOME/.config/systemd/user/apps-setup-9router.service"
-router_service() {
+router_legacy() {
   cat <<'UNIT'
 # Managed by Apps Setup: 9Router
 [Unit]
@@ -175,37 +250,41 @@ TimeoutStopSec=20
 WantedBy=default.target
 UNIT
 }
+router_service() {
+  local line
+  while IFS= read -r line; do
+    if [[ $line == ExecStart=* ]]; then
+      cat <<'LAUNCH'
+ExecStart=:/bin/bash -c 'if [[ -s "$NVM_DIR/nvm.sh" ]]; then source "$NVM_DIR/nvm.sh" --no-use && nvm use --silent default || nvm use --silent node || command -v node || exit 1; fi; root=$(npm prefix -g) || exit 1; app="$root/bin/9router"; if [[ ! -x "$app" ]]; then shopt -s nullglob; copies=("$NVM_DIR"/versions/node/v*/bin/9router); [[ ${#copies[@]} == 1 ]] || exit 1; app=${copies[0]}; export PATH="${app%%/*}:$PATH"; fi; exec "$app" --tray --skip-update --no-browser --host 127.0.0.1 --port 20128'
+LAUNCH
+    else
+      printf '%s\n' "$line"
+    fi
+  done < <(router_legacy)
+}
 router_linger() { [[ $(loginctl show-user "$me" -p Linger --value 2>/dev/null) == yes ]]; }
 router_owned() {
   [[ ! -L $router_unit && -f $router_unit ]] && router_service | cmp -s - "$router_unit"
 }
-check_9router() {
-  local link="$HOME/.local/bin/9router"
-  if [[ -e $router_unit || -L $router_unit ]]; then router_owned || return 3; fi
-  if [[ -x $link ]]; then
-    [[ $(readlink -f "$link") == "$HOME/.local/lib/node_modules/9router/"* ]] || return 3
-    router_owned && router_linger &&
-      systemctl --user is-enabled --quiet apps-setup-9router.service &&
-      systemctl --user is-active --quiet apps-setup-9router.service && return 0
-    return 2
-  fi
-  if [[ -e $link || -L $link ]]; then return 3; fi
-  type -P 9router >/dev/null && return 3
-  return 1
+router_old_owned() {
+  [[ ! -L $router_unit && -f $router_unit ]] && router_legacy | cmp -s - "$router_unit"
 }
-install_9router() {
-  if ! has npm || ! has node; then echo '9Router needs Node.js and npm.'; return 1; fi
-  if [[ ! -x $HOME/.local/bin/9router ]]; then
-    npm install --global --prefix "$HOME/.local" --engine-strict --no-audit --no-fund 9router@latest || return 1
-  fi
-  [[ -x $HOME/.local/bin/9router ]] || return 1
-  if ! router_owned; then
-    mkdir -p "${router_unit%/*}" && (set -C; router_service > "$router_unit") || return 1
-  fi
+check_9router() {
+  local state=0
+  if [[ -e $router_unit || -L $router_unit ]]; then router_owned || router_old_owned || return 3; fi
+  npm_layout 9router || state=$?
+  ((state==0)) || return "$state"
+  router_owned && router_linger &&
+    systemctl --user is-enabled --quiet apps-setup-9router.service &&
+    systemctl --user is-active --quiet apps-setup-9router.service && return 0
+  return 2
+}
+router_start() {
+  local attempt
   router_linger || sudo loginctl enable-linger "$me" || return 1
   systemctl --user daemon-reload &&
-    systemctl --user enable --now apps-setup-9router.service || return 1
-  local attempt
+    systemctl --user enable apps-setup-9router.service &&
+    systemctl --user restart apps-setup-9router.service || return 1
   for attempt in {1..60}; do
     if systemctl --user is-active --quiet apps-setup-9router.service &&
        /usr/bin/python3 -c 'import socket; socket.create_connection(("127.0.0.1",20128),1).close()' 2>/dev/null; then
@@ -214,6 +293,31 @@ install_9router() {
     sleep 1
   done
   echo '9Router is not ready. Check journalctl --user -u apps-setup-9router.service'
+  return 1
+}
+install_9router() {
+  local had=0 active=0 enabled=0 unit=apps-setup-9router.service tmp
+  prepare_global 9router || return 1
+  mkdir -p "${router_unit%/*}" || return 1
+  if [[ -e $router_unit || -L $router_unit ]]; then
+    router_owned || router_old_owned || return 1
+    had=1
+    cp "$router_unit" "$work/previous.unit" || return 1
+    systemctl --user is-active --quiet "$unit" && active=1
+    systemctl --user is-enabled --quiet "$unit" && enabled=1
+  fi
+  tmp=$(mktemp "$router_unit.XXXXXXXX") || return 1
+  router_service >"$tmp" && mv -T "$tmp" "$router_unit" || return 1
+  if router_start; then
+    finish_global 9router
+    return $?
+  fi
+  echo 'Restoring previous service settings. Old package retained.'
+  systemctl --user stop "$unit" || :
+  ((enabled)) || systemctl --user disable "$unit" || :
+  if ((had)); then cp "$work/previous.unit" "$router_unit"; else rm -f "$router_unit"; fi
+  systemctl --user daemon-reload
+  if ((active)); then systemctl --user start "$unit"; fi
   return 1
 }
 check_opencode() {
@@ -413,22 +517,27 @@ load_nvm() {
         if [[ -x $path/node ]]; then export PATH="$path:$PATH"; return 0; fi
       fi
     fi
-    for path in "$NVM_DIR"/versions/node/v*/bin; do
-      if [[ -x $path/node ]]; then export PATH="$PATH:$path"; fi
-    done
+    # Match the newest installed version for a major/minor or LTS alias.
+    local pattern='v*'
+    if [[ ( $v == 'lts/*' || $v =~ ^lts/[[:alnum:]_-]+$ ) && -f $NVM_DIR/alias/$v ]]; then
+      v=$(head -1 "$NVM_DIR/alias/$v")
+      if [[ $v =~ ^lts/[[:alnum:]_-]+$ && -f $NVM_DIR/alias/$v ]]; then v=$(head -1 "$NVM_DIR/alias/$v"); fi
+    fi
+    if [[ $v =~ ^v?[0-9]+([.][0-9]+)*$ ]]; then pattern="v${v#v}.*"; fi
+    if [[ $v =~ ^v?[0-9]+[.][0-9]+[.][0-9]+$ ]]; then pattern="v${v#v}"; fi
+    if [[ $v != system ]]; then
+      path=$(find "$NVM_DIR/versions/node" -mindepth 1 -maxdepth 1 -name "$pattern" -type d 2>/dev/null | sort -V | tail -1)
+      if [[ -n $path && -x $path/bin/node ]]; then export PATH="$path/bin:$PATH"; fi
+    fi
     return 0
   fi
   . "$NVM_DIR/nvm.sh" --no-use || return 1
   nvm use --silent default >/dev/null 2>&1 || has node || nvm use --silent node >/dev/null 2>&1
   return 0
 }
-install_pnpm() {
-  if ! has npm; then echo "npm unavailable. Check Node.js."; return 1; fi
-  npm install --prefix "$HOME/.local" -g pnpm && pnpm -v
-}
 install_uv() {
   fetch https://astral.sh/uv/install.sh "$work/uv.sh" &&
-  UV_NO_MODIFY_PATH=1 UV_INSTALL_DIR="$HOME/.local/bin" sh "$work/uv.sh" && uv --version
+  UV_NO_MODIFY_PATH=1 sh "$work/uv.sh" && uv --version
 }
 # Never source shell profiles to check PATH.
 # Only link newly installed tools or explicit PATH repairs.
@@ -736,14 +845,14 @@ docker_packages() {
 probe() {
   local i=$1 rc
   "${detectors[i]}" "$i" >/dev/null 2>&1; rc=$?
-  case $rc in 0|1|2|3) return "$rc" ;; *) return 3 ;; esac
+  case $rc in 0|1|2|3|4|5) return "$rc" ;; *) return 3 ;; esac
 }
 manage() {
   local i fields=()
   for i in "${!titles[@]}"; do
     fields+=("${ids[i]}" "${titles[i]}" "${installers[i]}" "${bundles[i]}")
   done
-  ROUTER_UNIT_CONTENT="$(router_service)" /usr/bin/python3 -I - "$1" "$scope" "$2" "${fields[@]}" <<'PY52'
+  ROUTER_OLD_CONTENT="$(router_legacy)" ROUTER_UNIT_CONTENT="$(router_service)" /usr/bin/python3 -I - "$1" "$scope" "$2" "${fields[@]}" <<'PY52'
 """Local removal engine. Never interpret manifest strings as commands or paths."""
 import os, sys, re, stat, json, time, shutil, subprocess, tempfile, termios, tty, select, pwd
 from pathlib import Path
@@ -982,11 +1091,18 @@ def make(key,label,kind,pkgs,scope):
         p.special.append('stop user gateway')
     if key=='9router' and exists(ROUTER_UNIT):
         unit=safe(ROUTER_UNIT)
-        if unit.is_symlink() or not unit.is_file() or unit.read_bytes()!=(os.environ['ROUTER_UNIT_CONTENT']+'\n').encode():
+        if unit.is_symlink() or not unit.is_file() or unit.read_bytes() not in [(os.environ[k]+'\n').encode() for k in ('ROUTER_UNIT_CONTENT','ROUTER_OLD_CONTENT')]:
             p.why='Custom 9Router service'
         else:
             p.programs.append(ROUTER_UNIT)
             p.special.append('stop and disable 9Router boot service')
+    if key in ('9router','pnpm'):
+        # Include inactive NVM versions. Never purge shared data under a second copy.
+        links=[HOME/'.local/bin'/key,*HOME.glob('.nvm/versions/node/v*/bin/'+key)]
+        if exe: links.append(Path(exe))
+        found={x.resolve():x for x in links if x.is_file() and os.access(x,os.X_OK)}
+        if len(found)>1: p.why='Multiple copies. Review Install first'
+        elif found and not exe: exe=str(next(iter(found.values())))
     if key in NPM and exe:
         p.manager=manager(key,Path(exe))
         if p.manager:
@@ -1151,7 +1267,10 @@ def one_plan(p,clean):
     if p.key=='zsh': profile(p,True)
     if ROUTER_UNIT in p.programs:
         run('systemctl','--user','disable','--now','apps-setup-9router.service')
-    if p.manager: run(*p.manager)
+    if p.manager:
+        run(*p.manager)
+        if p.manager[0]=='npm' and (Path(p.manager[-2])/'lib/node_modules'/p.manager[-1]).exists():
+            raise Refuse('npm package remains. User data preserved.')
     if p.method=='Snap':
         run('/usr/bin/sudo','/usr/bin/snap','remove','ghostty',*(['--purge'] if clean else []))
         if Path('/snap/bin/ghostty').is_symlink(): raise Refuse('Snap still installed')
@@ -1472,7 +1591,7 @@ read_inventory() {
   printf 'Scanning %s…\n' "$location" >&2
   result=$(execute scan) || die 'Inventory failed'
   result=${result##*$'\n'}
-  [[ $result =~ ^US5[[:space:]]([0123]+)[[:space:]]([01])[[:space:]]([01])[[:space:]]([0123]+)$ ]] || die 'Unexpected inventory response'
+  [[ $result =~ ^US5[[:space:]]([012345]+)[[:space:]]([01])[[:space:]]([01])[[:space:]]([0123]+)$ ]] || die 'Unexpected inventory response'
   states=${BASH_REMATCH[1]}; no_npm=${BASH_REMATCH[2]}; invalid_src=${BASH_REMATCH[3]}; removal=${BASH_REMATCH[4]}
   [[ ${#removal} == ${#titles[@]} ]] || die "Removal catalog mismatch"
   [[ ${#states} == ${#titles[@]} ]] || die 'Catalog mismatch'
@@ -1489,7 +1608,7 @@ read_inventory() {
   return 0
 }
 report() {
-  local last='' i names=(Installed Missing Partial Protected)
+  local last='' i names=(Installed Missing Partial Protected Migrate Duplicate)
   printf 'Ubuntu Setup  /  Ubuntu 24.04 amd64  /  %s\n' "$location"
   for i in "${!titles[@]}"; do
     if [[ ${groups[i]} != "$last" ]]; then last=${groups[i]}; printf '\n%s\n' "$last"; fi
@@ -1523,7 +1642,7 @@ palette() {
 uninstall=0
 declare -a installs removals visible
 selectable() {
-  if ((uninstall)); then [[ ${removal:$1:1} == [12] ]]; else [[ ${states:$1:1} == [12] ]]; fi
+  if ((uninstall)); then [[ ${removal:$1:1} == [12] ]]; else [[ ${states:$1:1} == [1245] ]]; fi
 }
 view_rows() {
   local i
@@ -1615,7 +1734,11 @@ draw() {
       0) mark='✓'; fg=$green ;;
       3) mark='–'; fg=$muted; label+=' · protected' ;;
       *) if ((picked[i])); then mark='☒'; fg=$lavender; else mark='☐'; fg=$muted; fi
-         [[ ${states:i:1} == 2 ]] && label+=' · partial' ;;
+         case ${states:i:1} in
+           2) if [[ ${ids[i]} == 9router ]]; then label+=' · repair'; else label+=' · partial'; fi ;;
+           4) label+=' · migrate' ;;
+           5) label+=' · duplicate' ;;
+         esac ;;
     esac
     fi
     if ((cursor==j)); then here='❯'; flag=$focus; fi
@@ -1629,6 +1752,9 @@ draw() {
   fi
   if ((confirm)); then
     if ((invalid_src)); then hint="Invalid 1Browser APT source may be disabled."; fi
+    for i in "${!titles[@]}"; do
+      if [[ ${picked[i]} == 1 && ${states:i:1} == [45] ]]; then hint="Migrate npm tools and remove verified old copies."; fi
+    done
     help="Install $count selected items? [y/N]"
     info='Y install   N / Enter / Esc return'
   else
@@ -1648,7 +1774,7 @@ draw() {
   [[ -n $notice ]] && info=$notice
   short="Ubuntu 24.04 · amd64 · $location"
   local out
-  printf -v out '\033[H  %s%s  %sv5.5.0%s\033[K\n  %s%.*s%s\033[K\n  %s%s\033[K\n%s\033[K\n  %s%d installed  %s%d selected  %s%d/%d%s\033[K\n  %s%.*s%s\033[K\n  %s%.*s%s\033[K\n  %s%.*s%s\033[K\n  %s%.*s%s\033[J' \
+  printf -v out '\033[H  %s%s  %sv5.6.0%s\033[K\n  %s%.*s%s\033[K\n  %s%s\033[K\n%s\033[K\n  %s%d installed  %s%d selected  %s%d/%d%s\033[K\n  %s%.*s%s\033[K\n  %s%.*s%s\033[K\n  %s%.*s%s\033[K\n  %s%.*s%s\033[J' \
     "$banner" "$reset" "$muted" "$reset" "$muted" "$((cols-3))" "$short" "$reset" "$modebar" "$reset" "$body" \
     "$green" "$installed" "$lavender" "$count" "$muted" "$((${#visible[@]} ? cursor+1 : 0))" "${#visible[@]}" "$reset" \
     "$peach" "$((cols-3))" "$warn" "$reset" "$peach" "$((cols-3))" "$hint" "$reset" \

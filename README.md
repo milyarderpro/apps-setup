@@ -1,4 +1,4 @@
-# Apps Setup · Ubuntu 5.5.0
+# Apps Setup · Ubuntu 5.6.0
 
 A single-file Bash installer and uninstaller for Ubuntu 24.04 LTS on amd64. Use the same keyboard checklist on a workstation or over SSH. The seven categories cover system utilities, terminal tools, shell and appearance, development, containers and AI, browsers, and desktop utilities.
 
@@ -69,11 +69,30 @@ Press Tab to see installed applications, protected entries and detected **leftov
 - Selected tools can require other packages. Zsh needs Git, Python, Fzf and font tools. Both pnpm and 9Router need npm. If npm is missing, also select Node.js.
 - The Zsh bundle installs Oh My Zsh, Powerlevel10k, MesloLGS NF, zsh-z, fzf-tab, autosuggestions and syntax highlighting. It changes the login shell to Zsh. Unknown custom profiles are protected. Managed profile changes are backed up. Use `--fonts` locally if your SSH terminal needs the fonts.
 - Docker CE includes Compose and Buildx and starts at boot. **The docker group grants root-level access to the account and its agents.** Use `--no-docker-group` to skip granting access. This option preserves existing memberships. Sign in again to activate new permissions.
-- [9Router](https://github.com/decolua/9router) is under **Containers & AI**. It installs via npm in `~/.local` using the package’s Node.js version requirements. Select **9Router + boot service** to start it now and on every boot before login. Older Apps Setup installations show as partial. Stop any manually running copy and disable desktop autostart first, then select it again to reuse the package. Open [the dashboard](http://127.0.0.1:20128/dashboard) on that machine. Check `systemctl --user status apps-setup-9router.service`. Uses the default NVM runtime or system Node. Setup enables user lingering with sudo. This lets other enabled user services start before login too. Uninstall removes the managed service but leaves the shared linger setting intact. Clean removal deletes `~/.9router`, including the database, provider credentials and local runtime. Press **Space** in the removal preview to keep them.
+- [9Router](https://github.com/decolua/9router) is under **Containers & AI**. It installs in the default global npm prefix using the package’s Node.js version requirements. Select **9Router + boot service** to start it now and on every boot before login. Older Apps Setup installations may show a migration or service repair option. Stop any manually running copy and disable desktop autostart first, then select it again to reuse the package. Open [the dashboard](http://127.0.0.1:20128/dashboard) on that machine. Check `systemctl --user status apps-setup-9router.service`. Uses the default NVM runtime or system Node. Setup enables user lingering with sudo. This lets other enabled user services start before login too. Uninstall removes the managed service but leaves the shared linger setting intact. Clean removal deletes `~/.9router`, including the database, provider credentials and local runtime. Press **Space** in the removal preview to keep them.
 - RoxyBrowser uses the vendor’s latest Linux amd64 download. If the server refuses the download, you can supply an official package explicitly for a local run with `ROXYBROWSER_DEB="$HOME/Downloads/your-file.deb" bash install.sh`. Replace the filename with the trusted download. Package name and architecture checks do not authenticate a file. Clean removal targets only directories named `RoxyBrowser` or `roxybrowser` under `~/.config`, `~/.cache`, `~/.local/share` and `~/.local/state`. Custom profile locations and cloud data remain untouched.
 - Ghostty uses a classic Snap. Its default theme is written only when the config is absent. Chrome, 1Browser and [RoxyBrowser](https://roxybrowser.com/download) use vendor packages. When detected during APT setup, a known erroneous 1Browser source pointing to Google's Chrome repository is moved to a disabled file. Review 1Browser updates separately.
-- NVM, uv and Hermes use upstream installers. Review their sources before deploying. Hermes runs its noninteractive installer. Model credentials, GitHub login and Telegram setup remain manual.
+- NVM, uv and Hermes use upstream installers. New uv installations use the installer’s default directory. Existing working installations are left in place. Review their sources before deploying. Hermes runs its noninteractive installer. Model credentials, GitHub login and Telegram setup remain manual.
 - The installer does not perform a full system upgrade, remove deselected applications, create a Projects folder or reboot. Third-party package installers and dependencies can make their own changes.
+
+## Migrating 9Router and pnpm
+
+Run the launcher as the account that owns the tools. Select entries under **Install** with Space, then confirm with Enter and Y. Scanning alone changes no packages.
+
+- **migrate** installs the latest package in the active global npm prefix. **duplicate** reuses an existing copy there. Setup verifies the package and launcher before removing the recognized old npm copy under `~/.local`. If npm already uses `~/.local`, no migration is needed.
+- **repair** updates the managed 9Router service. Setup checks port readiness before retiring the old package. If startup fails it attempts to restore the previous unit and leaves the old package in place. A new npm copy may remain for retry. Custom units are protected. Migration does not delete `~/.9router` or change Tailscale.
+- Multiple copies can block uninstall to protect shared data. Resolve a recognized duplicate under **Install** first. Copies belonging to other Node versions are not automatically deleted.
+- Use a writable global prefix. For NVM, use the same default Node version in your shell and at boot. If the new default lacks 9Router, the service can fall back to a single installed NVM copy. Before changing Node versions, migrate global tools or reinstall them under the new default.
+
+### Updating a tool
+
+Check `npm prefix -g` in your usual shell. Use the command for the desired tool.
+
+```bash
+npm i -g 9router@latest --prefer-online && systemctl --user restart apps-setup-9router.service
+npm i -g pnpm@latest
+uv self update
+```
 
 ## Coding agents
 
@@ -110,6 +129,6 @@ Add more APT names on the same line for a bundle. The installer will request onl
 add_custom example 'Example' check_example install_example 'curl ca-certificates'
 ```
 
-The check receives the row index and must not change the system. Return 0 for installed, 1 for missing, 2 for partial or 3 for protected. The installer receives the same index and should return zero on success. It runs after missing APT dependencies are installed. The check runs again for verification. Define functions before the final call to main. Validate edits with `bash -n ubuntu-setup.sh`, then test on a disposable Ubuntu machine before deployment.
+The check receives the row index and must not change the system. Return 0 for installed, 1 for missing, 2 for partial, 3 for protected, 4 for migration or 5 for duplicate. The installer receives the same index and should return zero on success. It runs after missing APT dependencies are installed. The check runs again for verification. Define functions before the final call to main. Validate edits with `bash -n ubuntu-setup.sh`, then test on a disposable Ubuntu machine before deployment.
 
 For an APT entry, the corresponding uninstall action is automatic. For a custom installer, add a matching provider detector and approved data paths to the embedded Python removal engine. Unknown installers have no automatic deletion rights. Regression tests in `tests/` use temporary homes and a disposable Ubuntu container.

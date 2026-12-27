@@ -115,7 +115,7 @@ if shutil.which('npm'):
         data.parent.mkdir(parents=True)
         data.write_text('fixture')
         env=dict(os.environ,HOME=str(home),PATH=str(link.parent)+':'+os.environ['PATH'],
-                 npm_config_offline='true',npm_config_ignore_scripts='true')
+                 npm_config_offline='true',npm_config_ignore_scripts='true',npm_config_prefix=str(prefix))
         script=home/'test.sh'
         script.write_text(base.replace('HOME!=Path(ACCOUNT.pw_dir)','HOME!=Path('+repr(str(home))+')'))
         unit=home/'.config/systemd/user/apps-setup-9router.service'
