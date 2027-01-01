@@ -43,14 +43,22 @@ esac
 d="$HOME/.local/share/uv/tools/headroom-ai"
 l="$HOME/.local/bin/headroom"
 case "$*" in
-  "tool install --python 3.13 headroom-ai[proxy]")
+  "tool install --python 3.13 --with pip headroom-ai[proxy,code]"|  "tool install --python 3.13 --with pip headroom-ai[proxy,code,ml]"|  "tool install --python 3.13 --with pip --reinstall-package pip headroom-ai[proxy,code]")
+    echo "$*" >>"$HOME/installs"
+    extras='"proxy","code"'
+    if [[ $* == *,ml* ]]; then extras+=',"ml"'; fi
+    for mod in pip tree_sitter tree_sitter_language_pack; do
+        site="$d/lib/python3.13/site-packages/$mod"
+        mkdir -p "$site"
+        touch "$site/__init__.py"
+    done
     mkdir -p "$d/bin"
-    ln -s "$d/bin/headroom" "$l"
+    ln -sf "$d/bin/headroom" "$l"
     touch "$d/bin/headroom"
     chmod +x "$d/bin/headroom"
     cat >"$d/uv-receipt.toml" <<TOML
 [tool]
-requirements = [{ name = "headroom-ai", extras = ["proxy"] }]
+requirements = [{ name = "headroom-ai", extras = [$extras] }, { name = "pip" }]
 entrypoints = [{ name = "headroom", install-path = "$l" }]
 TOML
     ;;
@@ -62,6 +70,27 @@ esac
     run('check_headroom',1)
     run('headroom_free() { return 1; }; check_headroom',3)
     run('install_headroom && check_headroom')
+    installs=home/'installs'
+    run('check_headroom && install_headroom')
+    assert len(installs.read_text().splitlines())==1
+    tool=home/'.local/share/uv/tools/headroom-ai'
+    receipt=tool/'uv-receipt.toml'
+    full=receipt.read_text()
+    for legacy in (full.replace(',"code"',''),full.replace(', { name = "pip" }',''),
+                   full.replace(',"code"','').replace(', { name = "pip" }','')):
+        receipt.write_text(legacy)
+        run('check_headroom',2)
+        assert run('manage scan 0')=='1'
+        run('install_headroom && check_headroom')
+    (tool/'lib/python3.13/site-packages/pip/__init__.py').unlink()
+    run('check_headroom',2)
+    run('install_headroom && check_headroom')
+    receipt.write_text(full.replace('"code"','"ml"'))
+    run('install_headroom && check_headroom')
+    assert '"ml"' in receipt.read_text()
+    receipt.write_text(full.replace('"code"','"custom"'))
+    run('check_headroom',3)
+    receipt.write_text(full)
     (home/'running').unlink()
     run('check_headroom',2)
     unit.unlink()

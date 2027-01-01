@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# Ubuntu Setup 5.8.0 • Ubuntu 24.04 amd64 • Bash 5+
+# Ubuntu Setup 5.8.1 • Ubuntu 24.04 amd64 • Bash 5+
 # Run as the account being configured. No sudo in front of this script.
 set -o pipefail
 usage() {
 cat <<'USAGE'
-Ubuntu Setup 5.8.0
+Ubuntu Setup 5.8.1
   bash ubuntu-setup.sh [--remote user@host] [--check] [options]
   --check             Print the inventory without Gum, sudo or installation
   --no-docker         Exclude Docker
@@ -378,8 +378,17 @@ install_headroom() {
     echo 'Stop the manual proxy or free port 8787 first.'; return 1
   fi
   has uv || install_uv || return 1
-  if [[ $layout == absent ]]; then
-    uv tool install --python 3.13 'headroom-ai[proxy]' || return 1
+  if [[ $layout != ready ]]; then
+    local extras=proxy,code opts=() module missing
+    [[ ${layout%%:*} == *-ml ]] && extras+=,ml
+    # Only refresh modules missing from an otherwise complete uv receipt.
+    if [[ $layout == broken* ]]; then
+      missing=${layout#*:}
+      for module in pip tree-sitter tree-sitter-language-pack; do
+        if [[ ,$missing, == *",$module,"* ]]; then opts+=(--reinstall-package "$module"); fi
+      done
+    fi
+    uv tool install --python 3.13 --with pip "${opts[@]}" "headroom-ai[$extras]" || return 1
   fi
   [[ $(manage headroom 0) == ready ]] || return 1
   router_linger || sudo loginctl enable-linger "$me" || return 1
@@ -1228,7 +1237,11 @@ def headroom_layout():
         receipt=tool/'uv-receipt.toml'
         if receipt.is_symlink() or not receipt.is_file(): return 'protected'
         meta=tomllib.loads(receipt.read_text())['tool']
-        if not any(r['name']=='headroom-ai' and 'proxy' in r.get('extras',[]) for r in meta['requirements']): return 'protected'
+        reqs=meta['requirements']
+        apps=[r for r in reqs if r['name']=='headroom-ai']
+        if len(apps)!=1: return 'protected'
+        extras=set(apps[0].get('extras',[]))
+        if 'proxy' not in extras: return 'protected'
         if not link.is_symlink() or not os.access(link,os.X_OK): return 'protected'
         for ep in meta['entrypoints']:
             name=ep['name']
@@ -1236,8 +1249,21 @@ def headroom_layout():
             if (name not in ('headroom','headroom-cache-ttl') or Path(ep['install-path'])!=dest
                 or dest.resolve()!=tool/'bin'/name): return 'protected'
         if not any(ep['name']=='headroom' for ep in meta['entrypoints']): return 'protected'
+        # Inspect the tool without running its interpreter or contacting PyPI.
+        declared='code' in extras and any(r['name']=='pip' for r in reqs)
+        modules=('pip','tree_sitter','tree_sitter_language_pack')
+        sites=list(tool.glob('lib/python*/site-packages'))
+        if len(sites)!=1: return 'protected'
+        missing=[m.replace('_','-') for m in modules if not (sites[0]/m/'__init__.py').is_file()]
+        if declared and not missing: return 'ready'
+        # Replacing custom requirements could silently drop pins or other packages.
+        if (extras-{'proxy','code','ml'} or meta.get('python','3.13')!='3.13'
+            or set(meta)-{'requirements','entrypoints','python'}
+            or any(r['name'] not in ('headroom-ai','pip') or set(r)-{'name','extras'} for r in reqs)):
+            return 'protected'
+        suffix='-ml' if 'ml' in extras else ''
+        return 'broken'+suffix+':'+','.join(missing) if declared else 'repair'+suffix
     except (OSError,KeyError,TypeError,ValueError,RuntimeError,AttributeError): return 'protected'
-    return 'ready'
 
 def make(key,label,kind,pkgs,scope):
     p=Plan(key,label)
@@ -1295,7 +1321,7 @@ def make(key,label,kind,pkgs,scope):
     if key=='headroom':
         layout=headroom_layout()
         if layout=='protected': p.why='Custom Headroom installation or service'
-        if layout=='ready':
+        if layout not in ('absent','protected'):
             if not shutil.which('uv'): p.why='uv required'
             p.manager=('uv','tool','uninstall','headroom-ai')
             p.method='uv'
@@ -2012,7 +2038,7 @@ draw() {
   [[ -n $notice ]] && info=$notice
   short="Ubuntu 24.04 · amd64 · $location"
   local out
-  printf -v out '\033[H  %s%s  %sv5.8.0%s\033[K\n  %s%.*s%s\033[K\n  %s%s\033[K\n%s\033[K\n  %s%d installed  %s%d selected  %s%d/%d%s\033[K\n  %s%.*s%s\033[K\n  %s%.*s%s\033[K\n  %s%.*s%s\033[K\n  %s%.*s%s\033[J' \
+  printf -v out '\033[H  %s%s  %sv5.8.1%s\033[K\n  %s%.*s%s\033[K\n  %s%s\033[K\n%s\033[K\n  %s%d installed  %s%d selected  %s%d/%d%s\033[K\n  %s%.*s%s\033[K\n  %s%.*s%s\033[K\n  %s%.*s%s\033[K\n  %s%.*s%s\033[J' \
     "$banner" "$reset" "$muted" "$reset" "$muted" "$((cols-3))" "$short" "$reset" "$modebar" "$reset" "$body" \
     "$green" "$installed" "$lavender" "$count" "$muted" "$((${#visible[@]} ? cursor+1 : 0))" "${#visible[@]}" "$reset" \
     "$peach" "$((cols-3))" "$warn" "$reset" "$peach" "$((cols-3))" "$hint" "$reset" \

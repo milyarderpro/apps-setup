@@ -1,4 +1,4 @@
-# Apps Setup · Ubuntu 5.8.0
+# Apps Setup · Ubuntu 5.8.1
 
 A single-file Bash installer and uninstaller for Ubuntu 24.04 LTS on amd64. Use the same keyboard checklist on a workstation or over SSH. The seven categories cover system utilities, terminal tools, shell and appearance, development, containers and AI, browsers, and desktop utilities.
 
@@ -77,10 +77,17 @@ Press Tab to see installed applications, protected entries and detected **leftov
 
 ## Headroom AI
 
-Select **Headroom AI + boot service** in Containers & AI. Stop any manual proxy on port 8787 first. Setup installs uv if needed and uses `uv tool install --python 3.13 "headroom-ai[proxy]"`. A compatible existing uv tool in the default location is reused. Select **repair** to add or restart the service. Custom units, other providers, deployment directories and occupied ports can appear as protected.
+Select **Headroom AI + boot service** in Containers & AI. Stop any manual proxy on port 8787 first. Setup installs uv if needed and uses `uv tool install --python 3.13 --with pip "headroom-ai[proxy,code]"`. A compatible existing uv tool in the default location is reused. Select **repair** to add missing code compression or pip and restore the boot service. Standard installations keep the optional ML extra if already selected. Setup protects custom requirements it cannot safely rewrite. Custom units, other providers, deployment directories and occupied ports can appear as protected.
 
 The user service listens only on `127.0.0.1:8787`, restarts on failure and disables the anonymous beacon. It enables lingering for boot before login, which also applies to other enabled user services. It leaves Tailscale, 9Router and AI clients unchanged. Configure clients separately.
 
+### Using Headroom with 9Router
+
+Keep systemd in charge of the proxy. In 9Router, point Headroom at `http://127.0.0.1:8787` on the same host and enable **Compress context**. Keep clients pointed at 9Router. The code extra provides AST compression. 9Router uses pip to detect the installed extras.
+
+Avoid starting the proxy or switching extras from the 9Router dashboard. These controls can launch another proxy on the same port and report an early exit. If that happens, check the existing service before making changes.
+
+- Verify code support with `journalctl --user -u apps-setup-headroom.service --no-pager | grep -i Code-Aware | tail -2`.
 - Check with `curl -fsS http://127.0.0.1:8787/livez` or `systemctl --user status apps-setup-headroom.service`.
 - Update with `uv tool upgrade headroom-ai && systemctl --user restart apps-setup-headroom.service`.
 - Removal disables the managed service and uninstalls the uv tool. Clean also removes `~/.headroom`, `~/.cache/headroom` and `~/.config/headroom`. Press **Space** in the preview to keep data. Shared uv, Python and lingering stay in place.
