@@ -1,4 +1,4 @@
-# Apps Setup · Ubuntu 5.7.0
+# Apps Setup · Ubuntu 5.8.0
 
 A single-file Bash installer and uninstaller for Ubuntu 24.04 LTS on amd64. Use the same keyboard checklist on a workstation or over SSH. The seven categories cover system utilities, terminal tools, shell and appearance, development, containers and AI, browsers, and desktop utilities.
 
@@ -75,6 +75,16 @@ Press Tab to see installed applications, protected entries and detected **leftov
 - NVM, uv and Hermes use upstream installers. New uv installations use the installer’s default directory. Existing working installations are left in place. Review their sources before deploying. Hermes runs its noninteractive installer. Model credentials, GitHub login and Telegram setup remain manual.
 - The installer does not perform a full system upgrade, remove deselected applications, create a Projects folder or reboot. Third-party package installers and dependencies can make their own changes.
 
+## Headroom AI
+
+Select **Headroom AI + boot service** in Containers & AI. Stop any manual proxy on port 8787 first. Setup installs uv if needed and uses `uv tool install --python 3.13 "headroom-ai[proxy]"`. A compatible existing uv tool in the default location is reused. Select **repair** to add or restart the service. Custom units, other providers, deployment directories and occupied ports can appear as protected.
+
+The user service listens only on `127.0.0.1:8787`, restarts on failure and disables the anonymous beacon. It enables lingering for boot before login, which also applies to other enabled user services. It leaves Tailscale, 9Router and AI clients unchanged. Configure clients separately.
+
+- Check with `curl -fsS http://127.0.0.1:8787/livez` or `systemctl --user status apps-setup-headroom.service`.
+- Update with `uv tool upgrade headroom-ai && systemctl --user restart apps-setup-headroom.service`.
+- Removal disables the managed service and uninstalls the uv tool. Clean also removes `~/.headroom`, `~/.cache/headroom` and `~/.config/headroom`. Press **Space** in the preview to keep data. Shared uv, Python and lingering stay in place.
+
 ## Migrating 9Router and pnpm
 
 Run the launcher as the account that owns the tools. Select entries under **Install** with Space, then confirm with Enter and Y. Scanning alone changes no packages.
@@ -101,6 +111,7 @@ uv self update
 Select either or both under **Containers & AI**. Both start unchecked. Sign in manually after installation. Setup does not open the app, enable a boot service or require Node.js for these entries.
 
 - **Codex CLI** uses [OpenAI’s standalone installer](https://learn.chatgpt.com/docs/codex/cli) without prompts. Run `codex` in a new terminal. Use `codex update` if supported by your release. Existing npm installations are skipped. For an npm installation, update with `npm i -g @openai/codex@latest`.
+- **Codex CLI · repair** tests Bubblewrap user namespaces without sudo and reuses the existing CLI. Setup installs missing Bubblewrap support. If Ubuntu restricts user namespaces and the probe fails, it uses the distribution’s `bwrap-userns-restrict` AppArmor profile. This system-wide rule applies to Bubblewrap and remains after CLI removal. The global namespace restriction stays unchanged. Custom policies or container restrictions may require manual review. Restart an existing Codex server via `/daemon`.
 - **ChatGPT Desktop + Codex** uses the [official Linux preview](https://learn.chatgpt.com/docs/linux/linux-app) for Ubuntu amd64. The download is about 516 MiB and varies by version. The package configures an APT repository. Update with `sudo apt update && sudo apt install --only-upgrade chatgpt`. Open ChatGPT from the applications menu or run `chatgpt` in a graphical session on the target machine. An SSH session can install it without opening a desktop.
 
 Close both tools before removal. **Keep data** retains settings and sessions. Clean desktop removal purges the APT package and recognized Electron profiles. Clean CLI removal targets known Codex state, including credentials and chat history, only when Desktop is absent or also being removed. It preserves worktrees, skills and unknown files. Review the listed paths. Custom launchers, custom paths, multiple providers and system-wide npm copies may need manual review.

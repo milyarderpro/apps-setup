@@ -52,16 +52,34 @@ chmod +x "$prefix/bin/npm"
 ln -s /bin/true "$prefix/bin/node"
 router_service >"$router_unit"
 ln -s "../${router_unit##*/}" "${router_unit%/*}/default.target.wants/"
+cat >"$HOME/.local/bin/headroom" <<'PROXY'
+#!/usr/bin/python3
+import sys,os,http.server
+assert sys.argv[1:]==['proxy','--host','127.0.0.1','--port','8787']
+assert os.environ['HEADROOM_BEACON']=='off'
+class Handler(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        assert self.path=='/livez'
+        self.send_response(200)
+        self.end_headers()
+        self.wfile.write(b'{"service":"headroom-proxy","alive":true}')
+http.server.HTTPServer(('127.0.0.1',8787),Handler).serve_forever()
+PROXY
+chmod +x "$HOME/.local/bin/headroom"
+headroom_service >"$headroom_unit"
+ln -s "../${headroom_unit##*/}" "${headroom_unit%/*}/default.target.wants/"
 SETUP
 sudo loginctl enable-linger "$account"
 sudo systemctl start "user@$uid.service"
 # Verify HTTP before running any command in a login session.
 curl --retry 15 --retry-connrefused --retry-delay 1 --max-time 3 -fsS http://127.0.0.1:20128/
+curl --retry 15 --retry-connrefused --retry-delay 1 --max-time 3 -fsS http://127.0.0.1:8787/livez
 sudo -Hu "$account" env -i HOME="$home" USER="$account" PATH=/usr/bin:/bin NVM_DIR="$home/.nvm" XDG_CONFIG_HOME="$home/.config" XDG_RUNTIME_DIR="/run/user/$uid" DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$uid/bus" bash -e <<'CHECK'
 cd "$HOME"
 source "$HOME/setup.sh"
 source "$NVM_DIR/nvm.sh"
 nvm use --silent default
 check_9router
-systemd-analyze --user verify "$router_unit"
+headroom_healthy
+systemd-analyze --user verify "$router_unit" "$headroom_unit"
 CHECK

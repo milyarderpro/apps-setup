@@ -48,7 +48,7 @@ with tempfile.TemporaryDirectory() as tmp:
         assert not link.is_symlink() and project.read_text()=='project'
     (home/'desktop').touch()
     standalone()
-    run('check_codex')
+    run('codex_sandbox() { :; }; check_codex')
     remove('Standalone')
     assert not root.exists() and session.exists()
     (home/'desktop').unlink()

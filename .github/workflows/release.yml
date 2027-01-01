@@ -29,8 +29,15 @@ jobs:
           sudo apt-get install -y python3-pexpect
           /usr/bin/python3 tests/ui.py
           /usr/bin/python3 tests/codex.py
+          grep -F 'Headroom AI + boot service' inventory.txt
+          /usr/bin/python3 tests/headroom.py
           bash tests/npm.sh
-      - name: Verify 9Router boot service without a desktop login
+      - name: Test Bubblewrap as the unprivileged runner
+        run: |
+          source ./ubuntu-setup.sh
+          ensure_codex_sandbox
+          codex_sandbox
+      - name: Verify 9Router and Headroom boot services without a desktop login
         run: bash tests/boot.sh
       - name: Exercise APT over loopback SSH and locally in isolated Ubuntu
         run: |
@@ -44,7 +51,7 @@ jobs:
     timeout-minutes: 5
     concurrency: publish-apps-setup
     env:
-      VERSION: v5.7.0
+      VERSION: v5.8.0
     steps:
       - uses: actions/checkout@v6
         with:
@@ -59,5 +66,5 @@ jobs:
             echo "Already released. Bump VERSION for new releases."
             exit 0
           fi
-          gh release create "$VERSION" --target "$GITHUB_SHA" --latest --title "Ubuntu Setup $VERSION" --notes "Add independent Codex CLI and ChatGPT Desktop + Codex entries. Use the official standalone CLI installer and Ubuntu amd64 package. Shared Codex data is protected when Desktop remains installed." ubuntu-setup.sh ubuntu-setup.sh.sha256
+          gh release create "$VERSION" --target "$GITHUB_SHA" --latest --title "Ubuntu Setup $VERSION" --notes "Headroom AI proxy with uv, local boot service and clean or keep removal. Repair Codex CLI Bubblewrap support on Ubuntu 24.04. Compress SSH payloads." ubuntu-setup.sh ubuntu-setup.sh.sha256
           bash install.sh --help

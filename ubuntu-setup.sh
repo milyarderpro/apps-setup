@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# Ubuntu Setup 5.7.0 • Ubuntu 24.04 amd64 • Bash 5+
+# Ubuntu Setup 5.8.0 • Ubuntu 24.04 amd64 • Bash 5+
 # Run as the account being configured. No sudo in front of this script.
 set -o pipefail
 usage() {
 cat <<'USAGE'
-Ubuntu Setup 5.7.0
+Ubuntu Setup 5.8.0
   bash ubuntu-setup.sh [--remote user@host] [--check] [options]
   --check             Print the inventory without Gum, sudo or installation
   --no-docker         Exclude Docker
@@ -94,6 +94,7 @@ catalog() {
   add_custom codex 'Codex CLI' check_codex install_codex 'curl ca-certificates tar gzip'
   add_custom chatgpt 'ChatGPT Desktop + Codex' check_chatgpt install_chatgpt 'curl ca-certificates'
   add_custom 9router '9Router + boot service' check_9router install_9router
+  add_custom headroom 'Headroom AI + boot service' check_headroom install_headroom 'curl ca-certificates'
 
   category 'Web Browsers'
   add_custom chrome 'Google Chrome' check_chrome install_chrome 'curl ca-certificates'
@@ -322,9 +323,107 @@ install_9router() {
   if ((active)); then systemctl --user start "$unit"; fi
   return 1
 }
+headroom_unit="$HOME/.config/systemd/user/apps-setup-headroom.service"
+headroom_service() {
+  cat <<'UNIT'
+[Unit]
+Description=Headroom AI local proxy
+
+[Service]
+WorkingDirectory=%h
+Environment=HEADROOM_BEACON=off
+ExecStartPre=/usr/bin/python3 -I -c "import socket; s=socket.socket(); s.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1); s.bind(('127.0.0.1',8787))"
+ExecStart=%h/.local/bin/headroom proxy --host 127.0.0.1 --port 8787
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=default.target
+UNIT
+}
+headroom_healthy() {
+  /usr/bin/python3 -I - <<'PY'
+import http.client,json
+c=http.client.HTTPConnection('127.0.0.1',8787,timeout=1)
+try:
+    c.request('GET','/livez')
+    r=c.getresponse()
+    d=json.loads(r.read(16384))
+    exit_ok=r.status==200 and isinstance(d,dict) and d.get('service')=='headroom-proxy' and d.get('alive') is True
+except (OSError,http.client.HTTPException,ValueError):
+    exit_ok=False
+raise SystemExit(not exit_ok)
+PY
+}
+headroom_free() {
+  /usr/bin/python3 -I -c "import socket; s=socket.socket(); s.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1); s.bind(('127.0.0.1',8787))" 2>/dev/null
+}
+check_headroom() {
+  local layout unit=apps-setup-headroom.service
+  layout=$(manage headroom 0) || return 3
+  [[ $layout != protected ]] || return 3
+  if [[ -f $headroom_unit ]] && systemctl --user is-active --quiet "$unit"; then
+    [[ $layout == ready ]] && router_linger && systemctl --user is-enabled --quiet "$unit" && headroom_healthy && return 0
+    return 2
+  fi
+  headroom_free || return 3
+  [[ $layout == absent && ! -f $headroom_unit ]] && return 1
+  return 2
+}
+install_headroom() {
+  local layout unit=apps-setup-headroom.service new=0 i
+  layout=$(manage headroom 0) || return 1
+  [[ $layout != protected ]] || return 1
+  if ! headroom_free && ! { [[ -f $headroom_unit ]] && systemctl --user is-active --quiet "$unit"; }; then
+    echo 'Stop the manual proxy or free port 8787 first.'; return 1
+  fi
+  has uv || install_uv || return 1
+  if [[ $layout == absent ]]; then
+    uv tool install --python 3.13 'headroom-ai[proxy]' || return 1
+  fi
+  [[ $(manage headroom 0) == ready ]] || return 1
+  router_linger || sudo loginctl enable-linger "$me" || return 1
+  if [[ ! -f $headroom_unit ]]; then
+    mkdir -p "${headroom_unit%/*}" && (set -C; headroom_service >"$headroom_unit") || return 1
+    new=1
+  fi
+  if systemctl --user daemon-reload && systemctl --user enable "$unit" && systemctl --user restart "$unit"; then
+    for i in {1..90}; do
+      if systemctl --user is-active --quiet "$unit" && headroom_healthy; then return 0; fi
+      sleep 1
+    done
+  fi
+  if ((new)) && headroom_service | cmp -s - "$headroom_unit"; then
+    systemctl --user disable --now "$unit" && rm -- "$headroom_unit" && systemctl --user daemon-reload
+  fi
+  echo "Headroom failed to start. Check journalctl --user -u $unit"
+  return 1
+}
+
+codex_sandbox() {
+  timeout 8 bwrap --unshare-user --ro-bind / / -- /usr/bin/true >/dev/null 2>&1
+}
+ensure_codex_sandbox() {
+  local name=bwrap-userns-restrict src=/usr/share/apparmor/extra-profiles dst=/etc/apparmor.d
+  codex_sandbox && return 0
+  ensure_apt bubblewrap || return 1
+  codex_sandbox && return 0
+  if [[ $(type -P bwrap) != /usr/bin/bwrap || $(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns 2>/dev/null) != 1 ]]; then
+    echo 'Bubblewrap probe failed. Check kernel and container restrictions.'; return 1
+  fi
+  ensure_apt apparmor-profiles apparmor-utils || return 1
+  if [[ ! -f $src/$name || -L $dst/$name || -e $dst/disable/$name || -L $dst/disable/$name ||
+        -e $dst/bwrap || -L $dst/bwrap || -e $dst/usr.bin.bwrap || -L $dst/usr.bin.bwrap ]]; then
+    echo 'Missing distribution profile or custom Bubblewrap policy. Review AppArmor.'; return 1
+  fi
+  if [[ ! -e $dst/$name ]]; then sudo cp -nT "$src/$name" "$dst/$name" || return 1; fi
+  [[ -f $dst/$name && ! -L $dst/$name ]] && cmp -s "$src/$name" "$dst/$name" &&
+    sudo /usr/sbin/apparmor_parser -r "$dst/$name" && codex_sandbox
+}
+
 check_codex() {
   local f
-  type -P codex >/dev/null && return 0
+  if type -P codex >/dev/null; then codex_sandbox && return 0; return 2; fi
   # Do not install another provider over an inactive NVM copy or custom launcher.
   for f in "$HOME/.local/bin/codex" "$NVM_DIR"/versions/node/v*/bin/codex; do
     if [[ -e $f || -L $f ]]; then return 3; fi
@@ -335,6 +434,8 @@ check_codex() {
   return 1
 }
 install_codex() {
+  ensure_codex_sandbox || return 1
+  type -P codex >/dev/null && return 0
   local exe="$HOME/.local/bin/codex" script="$work/codex.sh"
   fetch https://chatgpt.com/codex/install.sh "$script" &&
     sh -n "$script" &&
@@ -889,7 +990,7 @@ manage() {
   for i in "${!titles[@]}"; do
     fields+=("${ids[i]}" "${titles[i]}" "${installers[i]}" "${bundles[i]}")
   done
-  ROUTER_OLD_CONTENT="$(router_legacy)" ROUTER_UNIT_CONTENT="$(router_service)" /usr/bin/python3 -I - "$1" "$scope" "$2" "${fields[@]}" <<'PY52'
+  HEADROOM_UNIT_CONTENT="$(headroom_service)" ROUTER_OLD_CONTENT="$(router_legacy)" ROUTER_UNIT_CONTENT="$(router_service)" /usr/bin/python3 -I - "$1" "$scope" "$2" "${fields[@]}" <<'PY52'
 """Local removal engine. Never interpret manifest strings as commands or paths."""
 import os, sys, re, stat, json, time, shutil, subprocess, tempfile, termios, tty, select, pwd
 from pathlib import Path
@@ -926,6 +1027,7 @@ def exists(rel):
 # Each entry is a literal path relative to this account. No expansion, globs or sudo.
 DATA={
  '9router':'.9router',
+ 'headroom':'.headroom .cache/headroom .config/headroom',
  'git':'.cache/git', 'wget':'.wget-hsts .wgetrc', 'curl':'.curlrc .config/curl',
  'nano':'.nanorc .config/nano .local/share/nano', 'tmux':'.tmux.conf .config/tmux',
  'htop':'.config/htop', 'btop':'.config/btop', 'ripgrep':'.ripgreprc',
@@ -944,7 +1046,7 @@ DATA={
  'docker':'.docker', 'node':'.nvm/.cache', 'zsh':'.zcompdump .zsh_history .cache/p10k-instant-prompt',
 }
 NPM={'codex':('@openai/codex',),'9router':('9router',),'claude':('@anthropic-ai/claude-code',),'opencode':('@opencode/cli','opencode-ai'),'pnpm':('pnpm','@pnpm/exe')}
-BINS={'codex':'codex','chatgpt':'chatgpt','9router':'9router','roxy':'roxybrowser','claude':'claude','opencode':'opencode','node':'node','pnpm':'pnpm','hermes':'hermes','uv':'uv','ghostty':'ghostty','chrome':'google-chrome','one':'1browser'}
+BINS={'headroom':'headroom','codex':'codex','chatgpt':'chatgpt','9router':'9router','roxy':'roxybrowser','claude':'claude','opencode':'opencode','node':'node','pnpm':'pnpm','hermes':'hermes','uv':'uv','ghostty':'ghostty','chrome':'google-chrome','one':'1browser'}
 APT={'chatgpt':['chatgpt'],'roxy':['roxybrowser','roxy-browser'],'chrome':['google-chrome-stable'], 'one':'onebrowser-browser onebrowser 1browser 1browser-browser onebrowser-browser-stable 1browser-stable'.split(),
      'docker':'docker-ce docker-ce-cli docker-buildx-plugin docker-compose-plugin docker-ce-rootless-extras docker.io docker-compose-v2'.split(),
      'zsh':['zsh'],'ghostty':['ghostty'],'node':['nodejs','npm'],'uv':['uv'],'pnpm':['pnpm']}
@@ -988,7 +1090,7 @@ def protect_tree(rel):
                     raise Refuse('Preserve local Zsh edits')
             else: raise Refuse(f'Project found in {rel}')
             if '.git' in dirs: dirs.remove('.git')
-        if name in ('.hermes','.config/Codex','.config/ChatGPT') and any(d in dirs and ((Path(root)/d).is_symlink() or os.listdir(Path(root)/d)) for d in ['projects','workspace','workspaces']):
+        if name in ('.headroom','.hermes','.config/Codex','.config/ChatGPT') and any(d in dirs and ((Path(root)/d).is_symlink() or os.listdir(Path(root)/d)) for d in ['projects','workspace','workspaces']):
             raise Refuse('Move workspaces before cleanup')
 
 def erase(rel):
@@ -1100,6 +1202,43 @@ def codex_plan(p,exe):
     elif os.environ.get('CODEX_HOME',str(HOME/'.codex'))==str(HOME/'.codex'):
         p.data.extend('.codex/'+f for f in CODEX_STATE.split() if exists('.codex/'+f))
 
+HEADROOM_UNIT='.config/systemd/user/apps-setup-headroom.service'
+def headroom_layout():
+    import tomllib
+    unit=HOME/HEADROOM_UNIT
+    tool=HOME/'.local/share/uv/tools/headroom-ai'
+    link=HOME/'.local/bin/headroom'
+    if any(os.environ.get(k,str(v))!=str(v) for k,v in (
+        ('UV_TOOL_DIR',tool.parent),('UV_TOOL_BIN_DIR',link.parent),
+        ('XDG_DATA_HOME',HOME/'.local/share'),('XDG_CONFIG_HOME',HOME/'.config'),
+        ('XDG_BIN_HOME',link.parent))): return 'protected'
+    if unit.parent.resolve()!=unit.parent or tool.resolve()!=tool or link.parent.resolve()!=link.parent:
+        return 'protected'
+    for base in (Path('/etc/systemd/user'),Path('/usr/lib/systemd/user'),HOME/'.local/share/systemd/user'):
+        if any(base.glob('*headroom*.service*')): return 'protected'
+    if exists('.headroom/deploy') or any(unit.parent.glob('*headroom*.service.d')): return 'protected'
+    if any(f!=unit for f in unit.parent.glob('*headroom*.service')): return 'protected'
+    if exists(HEADROOM_UNIT) and (unit.is_symlink() or not unit.is_file() or
+            unit.read_bytes()!=(os.environ['HEADROOM_UNIT_CONTENT']+'\n').encode()): return 'protected'
+    exe=shutil.which('headroom')
+    if exe and Path(exe)!=link: return 'protected'
+    if not os.path.lexists(tool) and not os.path.lexists(link):
+        return 'protected' if os.path.lexists(link.parent/'headroom-cache-ttl') else 'absent'
+    try:
+        receipt=tool/'uv-receipt.toml'
+        if receipt.is_symlink() or not receipt.is_file(): return 'protected'
+        meta=tomllib.loads(receipt.read_text())['tool']
+        if not any(r['name']=='headroom-ai' and 'proxy' in r.get('extras',[]) for r in meta['requirements']): return 'protected'
+        if not link.is_symlink() or not os.access(link,os.X_OK): return 'protected'
+        for ep in meta['entrypoints']:
+            name=ep['name']
+            dest=link.parent/name
+            if (name not in ('headroom','headroom-cache-ttl') or Path(ep['install-path'])!=dest
+                or dest.resolve()!=tool/'bin'/name): return 'protected'
+        if not any(ep['name']=='headroom' for ep in meta['entrypoints']): return 'protected'
+    except (OSError,KeyError,TypeError,ValueError,RuntimeError,AttributeError): return 'protected'
+    return 'ready'
+
 def make(key,label,kind,pkgs,scope):
     p=Plan(key,label)
     if key=='path' or (key=='zsh' and scope!='normal' and scope!='--zsh-only'): return p
@@ -1153,6 +1292,16 @@ def make(key,label,kind,pkgs,scope):
         if unit.is_symlink() or not unit.is_file() or 'hermes' not in unit.read_text(errors='replace'): p.why='Custom gateway'
         p.programs.append('.config/systemd/user/hermes-gateway.service')
         p.special.append('stop user gateway')
+    if key=='headroom':
+        layout=headroom_layout()
+        if layout=='protected': p.why='Custom Headroom installation or service'
+        if layout=='ready':
+            if not shutil.which('uv'): p.why='uv required'
+            p.manager=('uv','tool','uninstall','headroom-ai')
+            p.method='uv'
+        if exists(HEADROOM_UNIT):
+            p.programs.append(HEADROOM_UNIT)
+            p.special.append('stop and disable Headroom boot service')
     if key=='9router' and exists(ROUTER_UNIT):
         unit=safe(ROUTER_UNIT)
         if unit.is_symlink() or not unit.is_file() or unit.read_bytes() not in [(os.environ[k]+'\n').encode() for k in ('ROUTER_UNIT_CONTENT','ROUTER_OLD_CONTENT')]:
@@ -1309,6 +1458,14 @@ def one_plan(p,clean):
         raise Refuse('ChatGPT Desktop remains. Shared Codex data preserved.')
     if p.key=='pnpm' and any((HOME/'.local/share/pnpm/global').glob('*/node_modules/*')):
         raise Refuse('Other global pnpm tools detected')
+    if p.key=='headroom' and HEADROOM_UNIT not in p.programs:
+        import socket
+        with socket.socket() as sock:
+            sock.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1)
+            try: sock.bind(('127.0.0.1',8787))
+            except OSError: raise Refuse('Stop the manual proxy on port 8787 first')
+    if p.key=='uv' and exists('.local/share/uv/tools/headroom-ai'):
+        raise Refuse('Remove Headroom before uv')
     if p.key=='node' and shutil.which('9router'):
         raise Refuse('Remove 9Router before Node')
     if p.key=='node' and shutil.which('pnpm'):
@@ -1336,6 +1493,8 @@ def one_plan(p,clean):
     if p.key=='hermes' and '.config/systemd/user/hermes-gateway.service' in p.programs:
         run('systemctl','--user','disable','--now','hermes-gateway.service')
     if p.key=='zsh': profile(p,True)
+    if HEADROOM_UNIT in p.programs:
+        run('systemctl','--user','disable','--now','apps-setup-headroom.service')
     if ROUTER_UNIT in p.programs:
         run('systemctl','--user','disable','--now','apps-setup-9router.service')
     if p.manager:
@@ -1351,7 +1510,7 @@ def one_plan(p,clean):
         if exists(rel): erase(rel)
     if any(exists(q) for q in p.programs): raise Refuse('Launcher still present')
     if p.key in BINS and shutil.which(BINS[p.key]): raise Refuse('Another provider remains. User data preserved.')
-    if ROUTER_UNIT in p.programs or '.config/systemd/user/hermes-gateway.service' in p.programs:
+    if HEADROOM_UNIT in p.programs or ROUTER_UNIT in p.programs or '.config/systemd/user/hermes-gateway.service' in p.programs:
         run('systemctl','--user','daemon-reload')
     if clean:
         for rel in p.data: erase(rel)
@@ -1437,6 +1596,9 @@ def build(row,scope):
 
 def main():
     action,scope,mask,*fields=sys.argv[1:]
+    if action=='headroom':
+        print(headroom_layout())
+        return
     rows=[(k,l,m,d.split()) for k,l,m,d in zip(*[iter(fields)]*4)]
     if not rows or len(rows)*4!=len(fields): raise Refuse('Invalid catalog')
     if action=='scan':
@@ -1462,7 +1624,7 @@ def main():
     errors=ok=skipped=0
     before=shutil.disk_usage(HOME).free
     with tempfile.NamedTemporaryFile(dir=logdir,prefix='remove-',mode='w',delete=False) as log:
-        for row,p in sorted(pairs,key=lambda x: -1 if x[1].key=='chatgpt' else int(x[1].key in ('git','node','curl','fzf'))):
+        for row,p in sorted(pairs,key=lambda x: -1 if x[1].key=='chatgpt' else int(x[1].key in ('git','node','curl','fzf','uv'))):
             if p.status()=='2' and not clean:
                 skipped+=1; continue
             try:
@@ -1507,7 +1669,7 @@ run_item() {
   ensure_apt "${deps[@]}" || return 1
   "${installers[i]}" "$i" || return 1
   case ${installers[i]} in
-    install_uv|install_pnpm|hermes_install|install_opencode|install_claude|install_codex|install_9router) shell_paths 1 0 || return 1 ;;
+    install_uv|install_pnpm|hermes_install|install_opencode|install_claude|install_codex|install_9router|install_headroom) shell_paths 1 0 || return 1 ;;
   esac
   hash -r
   probe "$i"
@@ -1555,7 +1717,8 @@ apply() {
     for dep in "${deps[@]}"; do pkg "$dep" || need_sudo=1; done
     case ${installers[i]} in
       install_chatgpt|install_chrome|install_one|install_roxy|install_docker) need_sudo=1 ;;
-      install_9router) router_linger || need_sudo=1 ;;
+      install_codex) codex_sandbox || need_sudo=1 ;;
+      install_headroom|install_9router) router_linger || need_sudo=1 ;;
       install_ghost) has ghostty || need_sudo=1 ;;
       install_zsh) if [[ $scope != --fonts && $scope != --updater-only && $(getent passwd "$me" | cut -d: -f7) != */zsh ]]; then need_sudo=1; fi ;;
     esac
@@ -1571,6 +1734,7 @@ apply() {
     fi
     finish_spin
     if ((rc==0)); then
+      if [[ ${ids[i]} == codex ]]; then echo 'Restart an existing Codex background server using /daemon.'; fi
       ((ok+=1)); printf '✓ %s   Installed\n' "$label"
     else
       failed+=("$label"); printf '× %s   Failed, see log\n' "$label"
@@ -1604,7 +1768,7 @@ target_main() {
     manage remove "$mask"
   else
     check=0
-    if [[ ${index[node]+x} && ${mask:${index[node]}:1} == 1 ]] || [[ ${index[pnpm]+x} && ${mask:${index[pnpm]}:1} == 1 ]] || [[ ${index[9router]+x} && ${mask:${index[9router]}:1} == 1 ]]; then load_nvm || :; fi
+    if [[ ${index[codex]+x} && ${mask:${index[codex]}:1} == 1 ]] || [[ ${index[node]+x} && ${mask:${index[node]}:1} == 1 ]] || [[ ${index[pnpm]+x} && ${mask:${index[pnpm]}:1} == 1 ]] || [[ ${index[9router]+x} && ${mask:${index[9router]}:1} == 1 ]]; then load_nvm || :; fi
     apply
   fi
 }
@@ -1636,9 +1800,9 @@ execute() {
   local action=$1 tty=-T payload
   if [[ -z $target ]]; then (target_main "$action"); return $?; fi
   [[ $action == apply || $action == remove ]] && tty=-tt
-  payload=$(base64 -w0 < "$self") || return 1
+  payload=$(gzip -c < "$self" | base64 -w0) || return 1
   # Arguments in opts are fixed switches from the parser. mask consists of bits only.
-  ssh "$tty" -S "$link" -o BatchMode=yes -o ServerAliveInterval=30 -- "$target" "bash -c 'data=\$(printf %s \"\$1\" | base64 -d) || exit 1; shift; exec bash /dev/fd/3 \"\$@\" 3<<<\"\$data\"' setup $payload ${opts[*]} --worker-$action ${mask:-0}"
+  ssh "$tty" -S "$link" -o BatchMode=yes -o ServerAliveInterval=30 -- "$target" "bash -c 'data=\$(printf %s \"\$1\" | base64 -d | gzip -dc) || exit 1; shift; exec bash /dev/fd/3 \"\$@\" 3<<<\"\$data\"' setup $payload ${opts[*]} --worker-$action ${mask:-0}"
 }
 gum_setup() {
   gum_bin=$(type -P gum) && return 0
@@ -1807,7 +1971,7 @@ draw() {
       3) mark='–'; fg=$muted; label+=' · protected' ;;
       *) if ((picked[i])); then mark='☒'; fg=$lavender; else mark='☐'; fg=$muted; fi
          case ${states:i:1} in
-           2) if [[ ${ids[i]} == 9router ]]; then label+=' · repair'; else label+=' · partial'; fi ;;
+           2) if [[ ${ids[i]} =~ ^(9router|headroom|codex)$ ]]; then label+=' · repair'; else label+=' · partial'; fi ;;
            4) label+=' · migrate' ;;
            5) label+=' · duplicate' ;;
          esac ;;
@@ -1828,6 +1992,7 @@ draw() {
     for i in "${!titles[@]}"; do
       if [[ ${picked[i]} == 1 && ${states:i:1} == [45] ]]; then hint="Migrate npm tools and remove verified old copies."; fi
     done
+    if selected headroom && [[ ${states:${index[uv]}:1} != 0 ]]; then hint='Headroom also installs uv.'; fi
     help="Install $count selected items? [y/N]"
     info='Y install   N / Enter / Esc return'
   else
@@ -1847,7 +2012,7 @@ draw() {
   [[ -n $notice ]] && info=$notice
   short="Ubuntu 24.04 · amd64 · $location"
   local out
-  printf -v out '\033[H  %s%s  %sv5.7.0%s\033[K\n  %s%.*s%s\033[K\n  %s%s\033[K\n%s\033[K\n  %s%d installed  %s%d selected  %s%d/%d%s\033[K\n  %s%.*s%s\033[K\n  %s%.*s%s\033[K\n  %s%.*s%s\033[K\n  %s%.*s%s\033[J' \
+  printf -v out '\033[H  %s%s  %sv5.8.0%s\033[K\n  %s%.*s%s\033[K\n  %s%s\033[K\n%s\033[K\n  %s%d installed  %s%d selected  %s%d/%d%s\033[K\n  %s%.*s%s\033[K\n  %s%.*s%s\033[K\n  %s%.*s%s\033[K\n  %s%.*s%s\033[J' \
     "$banner" "$reset" "$muted" "$reset" "$muted" "$((cols-3))" "$short" "$reset" "$modebar" "$reset" "$body" \
     "$green" "$installed" "$lavender" "$count" "$muted" "$((${#visible[@]} ? cursor+1 : 0))" "${#visible[@]}" "$reset" \
     "$peach" "$((cols-3))" "$warn" "$reset" "$peach" "$((cols-3))" "$hint" "$reset" \

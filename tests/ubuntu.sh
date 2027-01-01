@@ -100,6 +100,7 @@ package=chatgpt arch=arm64
 if install_chatgpt; then exit 1; fi
 arch=amd64
 install_chatgpt
+codex_sandbox() { :; } # Container isolates namespaces. Sandbox probes are tested separately.
 install_codex
 check_chatgpt
 check_codex
